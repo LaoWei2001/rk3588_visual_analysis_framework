@@ -689,7 +689,7 @@ export default function EditorPage() {
       }))
       setImportFiles(current => configSignature(current) === configSignature(files) ? current : files)
       setLogicCatalog({ status: logics.error ? 'error' : 'ready', channel: logics.channel_logics.map(item => item.name), global: logics.global_logics.map(item => item.name) })
-    }, { enabled: !!appName && configReady && !saving && !showIntegrations, scope: appName, immediate: false })
+    }, { enabled: !!appName && configReady && !saving && !showIntegrations, scope: appName, immediate: false, intervalMs: 5000 })
 
   // 自动 fit view：加载/导入配置后(pendingFitRef=true)，等节点进入状态且实例就绪再触发。
   // 用双 rAF 留一帧给 React Flow 测量节点尺寸，比固定 setTimeout(50) 可靠——每次打开/换配置都生效。

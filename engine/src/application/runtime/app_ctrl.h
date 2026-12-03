@@ -274,9 +274,12 @@ extern "C"
     const LogicParameterSet *app_ctrl_runtime_logic_parameters(
         const std::shared_ptr<const AppRuntimeSnapshot> &snapshot, int channel_id);
 
+struct SrcCfg_t;
+
     /*======================== 通道数据查询 (线程安全) ========================*/
     float app_ctrl_get_disp_fps(int chnId);
-    float app_ctrl_get_infer_fps(int chnId);
+
+    SrcCfg_t app_ctrl_make_source_cfg(const StreamConfig &stream);
 
     std::string app_ctrl_get_logic_name(int chnId);
 
@@ -295,7 +298,6 @@ extern "C"
     int app_ctrl_get_disp_height(void);
     int app_ctrl_get_tile_cols(void);
     int app_ctrl_get_tile_rows(void);
-    int app_ctrl_get_max_fps(void);
     int app_ctrl_get_performance_display(void);
 
 #ifdef __cplusplus

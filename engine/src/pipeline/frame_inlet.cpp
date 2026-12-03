@@ -27,6 +27,7 @@
 #include "common/pthread_lock.h"
 #include "frame_source_owner.h"
 #include "frame_transform.h"
+#include "image_convert.h"
 #include "media/recorder/event_video_recorder.h"
 #include "media/rtsp/rtsp_streamer.h"
 #include "pipeline_internal.h"
@@ -74,7 +75,8 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
 
     const int ch = imgDesc.chnId;
     const int fmt_int = rga_format_from_name(imgDesc.fmt);
-    const uint64_t frame_steady_ms = steady_now_ms();
+    const uint64_t frame_steady_us = steady_now_us();
+    const uint64_t frame_steady_ms = frame_steady_us / 1000ULL;
     const uint64_t frame_unix_ms = system_now_ms();
     const auto runtime = app_ctrl_get_runtime_snapshot();
     const ChannelConfig *channel_config = app_ctrl_runtime_channel_config(runtime, ch);
@@ -85,31 +87,62 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
 
     /* 原始分辨率事件录像入口。函数内部按配置FPS节流，回调线程只复制命中的源帧；
      * 颜色转换、JPEG环形缓冲和MP4编码均在录像线程执行。 */
-    bool record_enabled = false;
-    int record_fps = 5;
-    float record_pre_sec = 5.0f;
-    std::string record_overlay = "none";
-    record_enabled = channel_config->event_video.enable;
-    record_fps = channel_config->event_video.fps;
-    record_pre_sec = channel_config->event_video.pre_sec;
-    record_overlay = channel_config->event_video.overlay;
-    /* 所有录像模式都从解码源帧进入独立录像队列。DISPLAY 模式由录像工作线程
-     * 使用与实时播放相同的尺寸和渲染函数，不依赖 display/RTSP 是否启用。 */
-    if (record_enabled)
+    if (channel_config->event_video.enable)
     {
-        EventVideoOverlayMode overlay_mode = EVENT_VIDEO_OVERLAY_NONE;
-        if (record_overlay == "custom" || record_overlay == "all")
-            overlay_mode = EVENT_VIDEO_OVERLAY_DISPLAY;
+        const std::string &record_overlay = channel_config->event_video.overlay;
+        const EventVideoOverlayMode overlay_mode =
+            (record_overlay == "custom" || record_overlay == "all") ? EVENT_VIDEO_OVERLAY_DISPLAY
+                                                                    : EVENT_VIDEO_OVERLAY_NONE;
         event_video_recorder_push_source_frame(ch, imgData, fmt_int, imgDesc.width, imgDesc.height, imgDesc.horStride,
-                                               imgDesc.verStride, record_fps, record_pre_sec, overlay_mode);
+                                               imgDesc.verStride, channel_config->event_video.fps,
+                                               channel_config->event_video.pre_sec, overlay_mode);
     }
 
-    /* ---- 查推理开关 ---- */
-    int infer_enabled = 0;
-    infer_enabled = config_utils::is_channel_infer_enabled(*channel_config) ? 1 : 0;
-    /* 运行时开关: 系统级动作 infer_toggle 可逐通道强制关闭推理(画面正常显示) */
+    /* ---- FPS 节流（phase-offset 交错调度）----
+     * 对推理通道与传统算法通道(无启用模型)都生效：后者也要按 max_fps 限频跑 logic
+     * (需要 640 BGR 帧)，而不是每解码帧都跑。是否真正进 NPU 另由 infer_enabled 单独控制。*/
+    int will_process = imgDesc.single_frame ? 1 : 0;
+    uint64_t throttle_period_us = 0;
+    if (!will_process)
     {
-        pthread_mutex_lock(&g_pCtrl->chn_mtx[ch]);
+        const int max_fps = std::max(1, channel_config->max_fps);
+        const uint64_t period_us = static_cast<uint64_t>(1000000 / max_fps);
+        throttle_period_us = period_us;
+        const uint64_t now_us = frame_steady_us;
+
+        pthread_mutex_lock(&g_feed_mtx);
+        uint64_t due_us = g_feed[ch].next_due_us;
+        if (due_us == 0)
+        {
+            const int chn_cnt = std::max(1, app_ctrl_get_chn_nums());
+            const int display_order = std::max(0, app_ctrl_get_channel_display_order(ch));
+            const uint64_t phase_us =
+                (period_us * static_cast<uint64_t>(display_order)) / static_cast<uint64_t>(chn_cnt);
+            due_us = now_us + phase_us;
+            g_feed[ch].next_due_us = due_us;
+        }
+        if (now_us < due_us)
+        {
+            g_feed[ch].throttle++;
+        }
+        else
+        {
+            uint64_t next_due = due_us + period_us;
+            if (now_us > due_us + period_us * 2ULL)
+                next_due = now_us + period_us / 2ULL;
+            g_feed[ch].next_due_us = next_due;
+            will_process = 1;
+        }
+        pthread_mutex_unlock(&g_feed_mtx);
+    }
+
+    /* ---- 单次加锁更新通道输入状态、获取 frame_seq 及文件活跃跟踪 ---- */
+    int infer_enabled = config_utils::is_channel_infer_enabled(*channel_config) ? 1 : 0;
+    int64_t current_frame_seq = 0;
+    std::shared_ptr<FrameActivity> file_activity;
+    const bool need_file_activity = will_process && channel_config->stream.src_type == "file";
+    {
+        PthreadLock lock(g_pCtrl->chn_mtx[ch]);
         auto &state = g_pCtrl->channels_state[ch];
         ++state.received_frames;
         state.last_input_steady_ms = frame_steady_ms;
@@ -122,65 +155,9 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
         }
         if (!state.infer_runtime_enable)
             infer_enabled = 0;
-        pthread_mutex_unlock(&g_pCtrl->chn_mtx[ch]);
-    }
-
-    /* ---- FPS 节流（phase-offset 交错调度）----
-     * 对推理通道与传统算法通道(无启用模型)都生效：后者也要按 max_fps 限频跑 logic
-     * (需要 640 BGR 帧)，而不是每解码帧都跑。是否真正进 NPU 另由 infer_enabled 单独控制。*/
-    int will_process = 0;
-    uint64_t throttle_period_us = 0;
-    {
-        const int max_fps = std::max(1, channel_config->max_fps);
-        const uint64_t period_us = (uint64_t)(1000000 / max_fps);
-        throttle_period_us = period_us;
-        const uint64_t now_us = steady_now_us();
-        uint64_t due_us = g_feed[ch].next_due_us;
-
-        while (true)
-        {
-            if (due_us == 0)
-            {
-                /* 首次：按通道号错开相位，避免所有通道在同一时刻触发 */
-                const int chn_cnt = std::max(1, app_ctrl_get_chn_nums());
-                const int display_order = std::max(0, app_ctrl_get_channel_display_order(ch));
-                const uint64_t phase_us =
-                    (period_us * static_cast<uint64_t>(display_order)) / static_cast<uint64_t>(chn_cnt);
-                const uint64_t init_due = now_us + phase_us;
-                pthread_mutex_lock(&g_feed_mtx);
-                if (g_feed[ch].next_due_us == 0)
-                    g_feed[ch].next_due_us = init_due;
-                due_us = g_feed[ch].next_due_us;
-                pthread_mutex_unlock(&g_feed_mtx);
-                continue;
-            }
-            if (now_us < due_us)
-            {
-                g_feed[ch].throttle++;
-                break; /* 未到时刻，本帧跳过推理 */
-            }
-            /* 正常推进；若落后超过一个周期则小步快追 */
-            uint64_t next_due = due_us + period_us;
-            if (now_us > due_us + period_us * 2ULL)
-                next_due = now_us + period_us / 2ULL;
-            pthread_mutex_lock(&g_feed_mtx);
-            g_feed[ch].next_due_us = next_due;
-            pthread_mutex_unlock(&g_feed_mtx);
-            will_process = 1;
-            break;
-        }
-    }
-
-    /* ---- 生成单调递增 frame_seq ---- */
-    int64_t current_frame_seq = 0;
-    {
-        pthread_mutex_lock(&g_pCtrl->chn_mtx[ch]);
-        current_frame_seq = ++g_pCtrl->channels_state[ch].input_frame_seq;
-        /* 记录真实解码源分辨率，供 ChannelContext 元信息、结果分发兜底和源图/模型坐标换算使用。
-         * 当前 roi_zones 配置统一为归一化坐标，并在运行快照发布时直接换算到模型坐标系。 */
-        g_pCtrl->channels_state[ch].src_w_now = imgDesc.width;
-        g_pCtrl->channels_state[ch].src_h_now = imgDesc.height;
-        pthread_mutex_unlock(&g_pCtrl->chn_mtx[ch]);
+        current_frame_seq = ++state.input_frame_seq;
+        if (need_file_activity)
+            file_activity = std::make_shared<FrameActivity>(state.pending_analysis, state.playback_wakeup);
     }
 
     /* ---- 构造 ChannelRawFrame（供非推理异步路径 + dispatch 兜底）---- */
@@ -190,14 +167,7 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
     raw_frame.frame_steady_ms = frame_steady_ms;
     raw_frame.frame_unix_ms = frame_unix_ms;
     raw_frame.video_time_ms = imgDesc.video_time_ms;
-    if (imgDesc.single_frame)
-        will_process = 1;
-    if (will_process && channel_config->stream.src_type == "file")
-    {
-        PthreadLock lock(g_pCtrl->chn_mtx[ch]);
-        const auto &state = g_pCtrl->channels_state[ch];
-        raw_frame.activity = std::make_shared<FrameActivity>(state.pending_analysis, state.playback_wakeup);
-    }
+    raw_frame.activity = std::move(file_activity);
     const bool manual_capture = remote_dataset_manual_active(ch);
     if ((!infer_enabled && will_process) || manual_capture)
     {
@@ -212,13 +182,10 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
             has_imported_source ? std::move(source_owner) : std::shared_ptr<void>{});
         if (!has_imported_source)
         {
-            /* 无 DMA-BUF 时只保留原始字节，不在回调里做 BGR/缩放。这使文件、USB
-             * 和软件解码源也保持“appsink 只送帧”的底层约束。 */
-            size_t source_bytes = imgDesc.dataSize > 0 ? static_cast<size_t>(imgDesc.dataSize) : 0U;
-            if (source_bytes == 0 && (fmt_int == RK_FORMAT_YCbCr_420_SP || fmt_int == RK_FORMAT_YCrCb_420_SP))
-                source_bytes = static_cast<size_t>(imgDesc.horStride) * imgDesc.verStride * 3U / 2U;
-            else if (source_bytes == 0 && (fmt_int == RK_FORMAT_BGR_888 || fmt_int == RK_FORMAT_RGB_888))
-                source_bytes = static_cast<size_t>(imgDesc.horStride) * imgDesc.verStride * 3U;
+            /* 无 DMA-BUF 时只保留原始字节，不在回调里做 BGR/缩放。 */
+            const size_t source_bytes = imgDesc.dataSize > 0
+                                            ? static_cast<size_t>(imgDesc.dataSize)
+                                            : raw_frame_byte_size(fmt_int, imgDesc.horStride, imgDesc.verStride);
             if (!raw_frame.lazy_frame->retain_borrowed_source(source_bytes))
                 raw_frame.lazy_frame.reset();
         }
@@ -252,7 +219,11 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
         {
             g_feed[ch].drop++;
             if (throttle_period_us > 0)
-                g_feed[ch].next_due_us = steady_now_us() + throttle_period_us / 2ULL;
+            {
+                pthread_mutex_lock(&g_feed_mtx);
+                g_feed[ch].next_due_us = frame_steady_us + throttle_period_us / 2ULL;
+                pthread_mutex_unlock(&g_feed_mtx);
+            }
         }
     }
     else if (will_process && raw_frame.lazy_frame)
@@ -266,15 +237,13 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
     bool preview_due = false;
     if (preview_consumer_active)
     {
-        const uint64_t now_us = steady_now_us();
+        const uint64_t now_us = frame_steady_us;
         const bool preview_restarted = g_feed[ch].preview_token_ts_us == 0;
         if (preview_restarted)
         {
             g_feed[ch].preview_token_ts_us = now_us;
             g_feed[ch].preview_tokens = 1.0;
 
-            /* 预览重新开始时由 display_worker 建立新的统计窗口，不把等待客户端
-             * 的空闲时间计入 FPS。 */
             DisplayQueue &dq = g_display_queues[ch];
             pthread_mutex_lock(&dq.mtx);
             dq.reset_fps_pending = true;
@@ -297,30 +266,20 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
     }
     else
     {
-        /* 下次出现消费者时以一个初始令牌立即交付首帧，不继承空闲期间额度。 */
         g_feed[ch].preview_token_ts_us = 0;
         g_feed[ch].preview_tokens = 1.0;
     }
 
     if (preview_due && g_pCtrl->pDispBuffer && *g_pCtrl->pDispBuffer && imgData)
     {
-        size_t data_size = 0;
-        if (fmt_int == RK_FORMAT_YCbCr_420_SP || fmt_int == RK_FORMAT_YCrCb_420_SP)
-            data_size = (size_t)imgDesc.horStride * imgDesc.verStride * 3 / 2;
-        else if (fmt_int == RK_FORMAT_BGR_888 || fmt_int == RK_FORMAT_RGB_888)
-            data_size = (size_t)imgDesc.horStride * imgDesc.verStride * 3;
-
+        const size_t data_size = raw_frame_byte_size(fmt_int, imgDesc.horStride, imgDesc.verStride);
         if (data_size > 0)
         {
             DisplayQueue &dq = g_display_queues[ch];
-            /* ① 锁外 memcpy：3 MB 拷贝不再阻塞显示线程取帧
-             *   back 槽由本通道的 pipeline_submit_frame（单一生产者）独占，
-             *   无需额外加锁。*/
             uint8_t *dst = dq.pool.back_buf(data_size);
             if (dst)
             {
                 memcpy(dst, imgData, data_size);
-                /* ② 持锁仅做元数据更新 + 整数槽交换（≈20 ns） */
                 pthread_mutex_lock(&dq.mtx);
                 dq.task.chnId = ch;
                 dq.task.srcFmt = fmt_int;
@@ -340,7 +299,7 @@ int pipeline_submit_frame(char *imgData, FrameInputDesc imgDesc)
     g_feed[ch].recv++;
 
     /* ---- 周期性统计日志：所有数量和输入/入队速率来自同一实际窗口 ---- */
-    const uint64_t now_ms = steady_now_ms();
+    const uint64_t now_ms = frame_steady_ms;
     const uint64_t elapsed_ms = now_ms - g_feed[ch].log_last_ms;
     if (elapsed_ms >= FEED_LOG_WINDOW_MS)
     {

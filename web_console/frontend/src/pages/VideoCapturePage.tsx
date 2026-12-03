@@ -18,23 +18,14 @@ import {
 import { chooseLocalFile, downloadToComputer, isSaveCancelled, localDownloadHint, writeResponseToFile } from '../utils/localFiles'
 import './VideoCapturePage.css'
 import { useAutoSync } from '../hooks/useAutoSync'
+import { formatBytes as formatByteCount } from '../utils/formatBytes'
 import ConfigSyncNotice from '../components/ConfigSyncNotice'
 
 
 const MIB = 1024 * 1024
 const DEFAULT_RTSP_URL = ''
 
-const formatBytes = (value: number): string => {
-  if (!Number.isFinite(value) || value <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let amount = value
-  let unit = 0
-  while (amount >= 1024 && unit < units.length - 1) {
-    amount /= 1024
-    unit += 1
-  }
-  return `${amount >= 100 || unit === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[unit]}`
-}
+const formatBytes = (value: number): string => formatByteCount(value, { largeDecimals: 1, smallDecimals: 1 })
 
 const formatDuration = (seconds: number): string => {
   const total = Math.max(0, Math.floor(seconds))
@@ -128,7 +119,7 @@ export default function VideoCapturePage() {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const syncError = useAutoSync(fetchCaptureStatus, setStatus, { enabled: busy === '' })
-  const deviceSyncError = useAutoSync(fetchCaptureDevices, setUsbDevices, { enabled: busy === '', immediate: false })
+  const deviceSyncError = useAutoSync(fetchCaptureDevices, setUsbDevices, { enabled: busy === '', immediate: false, intervalMs: 5000 })
 
   useEffect(() => () => {
     // 本地文件写入依赖此页面；离开页面时停止录制并完成已传输的 MP4。

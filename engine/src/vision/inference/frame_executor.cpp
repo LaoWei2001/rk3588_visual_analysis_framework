@@ -14,42 +14,6 @@
 #include <iterator>
 #include <thread>
 
-// ROI merging must compare the transformed quadrilaterals, not their envelopes.
-static float result_iou(const AlgoResult &a, const AlgoResult &b)
-{
-    if (!a.has_obb || !b.has_obb)
-        return compute_iou(a.box, b.box);
-    std::vector<cv::Point2f> pa(a.obb_corners.begin(), a.obb_corners.end());
-    std::vector<cv::Point2f> pb(b.obb_corners.begin(), b.obb_corners.end()), intersection;
-    const float area = cv::intersectConvexConvex(pa, pb, intersection);
-    const double total = std::abs(cv::contourArea(pa)) + std::abs(cv::contourArea(pb)) - area;
-    return total > 0 ? area / total : 0;
-}
-
-/** @brief 跳过已被 NMS 抑制的候选框，就地过滤。*/
-static void nms_inplace(std::vector<AlgoResult> &dets, float nms_thresh)
-{
-    std::sort(dets.begin(), dets.end(), [](const AlgoResult &a, const AlgoResult &b) { return a.score > b.score; });
-    std::vector<AlgoResult> out;
-    std::vector<char> removed(dets.size(), 0);
-    for (size_t i = 0; i < dets.size(); ++i)
-    {
-        if (removed[i])
-            continue;
-        out.push_back(dets[i]);
-        for (size_t j = i + 1; j < dets.size(); ++j)
-        {
-            if (removed[j])
-                continue;
-            if (dets[i].is_depth() || dets[j].is_depth() || dets[i].class_id != dets[j].class_id)
-                continue;
-            if (result_iou(dets[i], dets[j]) > nms_thresh)
-                removed[j] = 1;
-        }
-    }
-    dets.swap(out);
-}
-
 static cv::Mat ensure_cpu_frame(const InferenceTask &task, int model_width, int model_height, bool use_roi,
                                 const InferenceRoiTransform &roi_transform, bool mask_polygon, cv::Mat &input_cache)
 {
@@ -213,7 +177,7 @@ static bool run_model_task(int chnId, const InferenceTask &task, const std::shar
             {
                 if (model->get_nms_thresh() < 1.0f)
                 {
-                    nms_inplace(results, model->get_nms_thresh());
+                    ModelGroup::nms_inplace(results, model->get_nms_thresh());
                 }
             }
 
@@ -467,7 +431,7 @@ void filter_inference_results(std::vector<AlgoResult> &results, const ModelGroup
                                  }),
                   results.end());
     if (group.entries().size() == 1 && !group.entries().front().model->nms_done())
-        nms_inplace(results, nms_thresh);
+        ModelGroup::nms_inplace(results, nms_thresh);
     size_t limit = 100;
     if (group.entries().size() > 1)
     {

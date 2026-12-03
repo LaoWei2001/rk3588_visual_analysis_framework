@@ -38,13 +38,15 @@ struct HelmetLogicState
     uint64_t confirm_ms = 500;
     uint64_t clear_ms = 1000;
     HelmetSetting selected_setting = PERSON_MIN_SCORE;
+    std::string cached_person_csv;
+    std::string cached_helmet_csv;
+    std::string cached_bare_head_csv;
+    std::vector<std::string> cached_person_labels;
+    std::vector<std::string> cached_helmet_labels;
+    std::vector<std::string> cached_bare_head_labels;
 };
 
-void draw_outlined_status(ChannelContext *ctx, const char *text, const cv::Point &pos, const cv::Scalar &foreground)
-{
-    draw_text(ctx, text, pos, foreground, 0.7, 1, DrawCommand::ALL,
-              /*shadow_enabled=*/true, cv::Scalar(15, 45, 90), 2);
-}
+using crane_safety::draw_outlined_status;
 
 void initialize_controls(ChannelContext *ctx, HelmetLogicState &state)
 {
@@ -171,12 +173,31 @@ void adjust_selected_setting(HelmetLogicState &state, bool increase)
 crane_safety::HelmetConfig read_config(ChannelContext *ctx, HelmetLogicState &state)
 {
     initialize_controls(ctx, state);
+    const std::string person_csv = ctx->param_string("person_labels");
+    const std::string helmet_csv = ctx->param_string("helmet_labels");
+    const std::string bare_head_csv = ctx->param_string("bare_head_labels");
+    if (person_csv != state.cached_person_csv || state.cached_person_labels.empty())
+    {
+        state.cached_person_csv = person_csv;
+        state.cached_person_labels = crane_safety::split_labels(person_csv);
+    }
+    if (helmet_csv != state.cached_helmet_csv || state.cached_helmet_labels.empty())
+    {
+        state.cached_helmet_csv = helmet_csv;
+        state.cached_helmet_labels = crane_safety::split_labels(helmet_csv);
+    }
+    if (bare_head_csv != state.cached_bare_head_csv || state.cached_bare_head_labels.empty())
+    {
+        state.cached_bare_head_csv = bare_head_csv;
+        state.cached_bare_head_labels = crane_safety::split_labels(bare_head_csv);
+    }
+
     crane_safety::HelmetConfig config;
     config.enabled = true;
     config.alarm_mode = state.alarm_mode;
-    config.person_labels = crane_safety::split_labels(ctx->param_string("person_labels"));
-    config.helmet_labels = crane_safety::split_labels(ctx->param_string("helmet_labels"));
-    config.bare_head_labels = crane_safety::split_labels(ctx->param_string("bare_head_labels"));
+    config.person_labels = state.cached_person_labels;
+    config.helmet_labels = state.cached_helmet_labels;
+    config.bare_head_labels = state.cached_bare_head_labels;
     config.person_min_score = state.person_min_score;
     config.helmet_min_score = state.helmet_min_score;
     config.bare_head_min_score = state.bare_head_min_score;

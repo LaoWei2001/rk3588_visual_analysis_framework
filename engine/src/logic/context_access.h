@@ -1,10 +1,21 @@
 #pragma once
 
+#include <ctime>
 #include <global.h>
 
 /* Engine-only bindings. No allocation, copying or synchronization is added. */
 struct VisionContextAccess
 {
+    static std::string format_unix_ms(uint64_t unix_ms)
+    {
+        time_t sec = static_cast<time_t>(unix_ms / 1000);
+        struct tm tmv;
+        localtime_r(&sec, &tmv);
+        char buf[24];
+        std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
+        return buf;
+    }
+
     static uint64_t analysis_time(uint64_t steady_ms, int64_t video_ms)
     {
         // 业务常用 0 表示“尚未开始”；文件时钟从 1 起，时间差仍与视频完全一致。
@@ -28,6 +39,14 @@ struct VisionContextAccess
     static void bind_parameters(GlobalContext &ctx, const LogicParameterSet *parameters)
     {
         ctx.logic_parameters = parameters;
+    }
+    static const LogicParameterSet *parameters(const ChannelContext &ctx)
+    {
+        return ctx.logic_parameters;
+    }
+    static const LogicParameterSet *parameters(const GlobalContext &ctx)
+    {
+        return ctx.logic_parameters;
     }
     static void bind_drawing(ChannelContext &ctx, std::vector<DrawCommand> *commands)
     {

@@ -47,11 +47,10 @@ bool vision::blend_mask(cv::Mat &canvas, const cv::Mat &mask, const cv::Scalar &
         scratch.solid_color = color;
         scratch.solid_valid = true;
     }
-    scratch.blended.create(canvas.size(), canvas.type());
+    scratch.blended.create(active.size(), canvas.type());
 
     cv::Mat canvas_roi = canvas(active);
-    cv::Mat blended_roi = scratch.blended(active);
-    cv::addWeighted(canvas_roi, 1.0 - alpha, scratch.solid(active), alpha, 0.0, blended_roi);
-    blended_roi.copyTo(canvas_roi, (*effective_mask)(active));
+    cv::addWeighted(canvas_roi, 1.0 - alpha, scratch.solid(active), alpha, 0.0, scratch.blended);
+    scratch.blended.copyTo(canvas_roi, (*effective_mask)(active));
     return true;
 }

@@ -31,7 +31,7 @@ export default function ModelInformation({ app, path, modelType, modelId, channe
     return () => { cancelled = true }
   }, [app, path, modelType, assetsRevision])
   const metadataError = useAutoSync(() => fetchModelInfo(app!, path, modelType), value => { setInfo(value); setProbeError('') }, {
-    enabled: !!app && !!path, scope: `${app}/${path}/${modelType}`, immediate: false,
+    enabled: !!app && !!path, scope: `${app}/${path}/${modelType}`, immediate: false, intervalMs: 5000,
   })
 
   useEffect(() => {

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "detection_utils.h"
+#include "../../common/crane_utils.h"
 #include "motion_detector.h"
 
 namespace
@@ -34,30 +34,8 @@ struct MotionLogicState
     MotionSetting selected_setting = DIFF_THRESHOLD;
 };
 
-const AlgoResult *select_hook_target(const std::vector<AlgoResult> *results, int class_id, float min_score,
-                                     int last_track_id)
-{
-    if (!results)
-        return nullptr;
-    const AlgoResult *same_track = nullptr;
-    const AlgoResult *highest_score = nullptr;
-    for (const AlgoResult &result : *results)
-    {
-        if (result.class_id != class_id || result.score < min_score)
-            continue;
-        if (last_track_id >= 0 && result.track_id == last_track_id)
-            same_track = &result;
-        if (!highest_score || result.score > highest_score->score)
-            highest_score = &result;
-    }
-    return same_track ? same_track : highest_score;
-}
-
-void draw_outlined_status(ChannelContext *ctx, const char *text, const cv::Point &pos, const cv::Scalar &foreground)
-{
-    draw_text(ctx, text, pos, foreground, 0.7, 1, DrawCommand::ALL,
-              /*shadow_enabled=*/true, cv::Scalar(15, 45, 90), 2);
-}
+using crane_safety::draw_outlined_status;
+using crane_safety::select_hook_target;
 
 void visualize_changed_pixels(ChannelContext *ctx, const cv::Mat &change_mask, const cv::Size &frame_size)
 {

@@ -364,6 +364,23 @@ struct GlobalContext
      */
     std::string param_json(const char *key) const;
 
+    /** @brief 严格读取参数；缺失或类型不符返回 false 且不修改 out。 */
+    bool read_param_float(const char *key, float *out) const;
+    bool read_param_int(const char *key, int64_t *out) const;
+    bool read_param_bool(const char *key, bool *out) const;
+    bool read_param_string(const char *key, std::string *out) const;
+    bool read_param_json(const char *key, std::string *out) const;
+
+    /** @brief 读取参数；缺失或类型不符时返回调用方指定的 fallback。 */
+    float param_float(const char *key, float fallback) const;
+    int64_t param_int(const char *key, int64_t fallback) const;
+    bool param_bool(const char *key, bool fallback) const;
+    std::string param_string(const char *key, const std::string &fallback) const;
+    std::string param_json(const char *key, const std::string &fallback) const;
+
+    /** @brief 将本 tick 的 unix_ms 转为本地时区 "YYYY-MM-DD HH:MM:SS" 文字。 */
+    std::string time_str() const;
+
     /** @brief 替换当前全局实例拥有的通道叠加层；空 commands 清除，不影响其他实例。
      * @note 需要正式运行时绑定 config；通道 ID 必须来自实际配置。
      * 示例：

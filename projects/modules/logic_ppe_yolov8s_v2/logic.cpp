@@ -63,14 +63,6 @@ struct Session
     std::array<std::string, 3> reason{{"unobserved", "unobserved", "unobserved"}};
     std::string event_id;
 };
-struct State
-{
-    std::vector<Session> sessions;
-    uint64_t next_id = 1, last_time = 0, epoch = 0, last_error = 0;
-    int64_t last_frame = -1, last_result_frame = -1;
-    std::string config_signature;
-    bool clock_started = false, error_logged = false;
-};
 struct Config
 {
     float score, low_score, overlap, match_distance, missing_ratio;
@@ -80,6 +72,19 @@ struct Config
     bool enabled, gloves_enabled, draw;
     std::string work_roi, block_prefix;
     std::array<std::string, 3> clear_roi;
+};
+struct State
+{
+    std::vector<Session> sessions;
+    uint64_t next_id = 1, last_time = 0, epoch = 0, last_error = 0;
+    int64_t last_frame = -1, last_result_frame = -1;
+    std::string config_signature;
+    bool clock_started = false, error_logged = false;
+    const void *cached_config_ptr = nullptr;
+    std::string cached_params_json;
+    bool config_cached = false;
+    Config cached_config;
+    std::string cached_config_sig;
 };
 
 Config config(ChannelContext *ctx)
@@ -606,7 +611,16 @@ static void logic_ppe_yolov8s_v2(ChannelContext *ctx)
     if (!ptr)
         return;
     State &state = *ptr;
-    const Config c = config(ctx);
+    if (!ctx->config || !state.config_cached || state.cached_config_ptr != ctx->config ||
+        state.cached_params_json != ctx->config->logic_parameters_json)
+    {
+        state.cached_config = config(ctx);
+        state.cached_config_sig = signature(state.cached_config);
+        state.cached_config_ptr = ctx->config;
+        state.cached_params_json = ctx->config ? ctx->config->logic_parameters_json : std::string();
+        state.config_cached = ctx->config != nullptr;
+    }
+    const Config &c = state.cached_config;
     const uint64_t now = ctx->timestamp_ms;
     if (!state.clock_started)
         state.epoch = ctx->unix_ms ? ctx->unix_ms : now;
@@ -635,7 +649,7 @@ static void logic_ppe_yolov8s_v2(ChannelContext *ctx)
     state.last_frame = ctx->frame_id;
     std::ostringstream version;
     version.imbue(std::locale::classic());
-    version << signature(c);
+    version << state.cached_config_sig;
     const ChannelModelConfig *model = selected_model(ctx, c);
     if (ctx->config)
     {

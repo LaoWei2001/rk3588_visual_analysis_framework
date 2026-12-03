@@ -1,4 +1,5 @@
 #include <cassert>
+#include <drawing.h>
 #include <iostream>
 #include <rendering.h>
 
@@ -84,5 +85,15 @@ int main()
         if (pass == 1)
             std::swap(masks[0], masks[1]);
     }
+
+    // Standalone DrawCommand helpers + direct rendering + invalid options guard.
+    std::vector<DrawCommand> free_cmds;
+    draw_rect(free_cmds, {10, 10, 20, 20}, {0, 255, 0}, -1);
+    cv::Mat free_img(100, 100, CV_8UC3, cv::Scalar(0, 0, 0));
+    vision::render_commands(free_img, free_cmds, {100, 100});
+    assert(free_img.at<cv::Vec3b>(20, 20) == cv::Vec3b(0, 255, 0));
+    vision::OverlayOptions invalid_options;
+    invalid_options.draw_cmds = &free_cmds;
+    vision::render_overlays(free_img, invalid_options); // inputW/H == 0 must safely no-op.
     std::cout << "Standalone renderer: coordinates, target selection, alpha and depth background passed\n";
 }

@@ -46,27 +46,23 @@ def _category(suffix: str) -> str:
     return ""
 
 
-@router.get("/apps/{name}/assets")
-async def list_assets(name: str):
+def _list_assets_sync(name: str):
     app_dir = application_directory(APPS_ROOT, name)
-
     assets_dir = app_dir / "assets"
-    models, labels, videos = [], [], []
-
+    groups = {"model": [], "label": [], "video": []}
     if assets_dir.exists():
         for f in sorted(assets_dir.iterdir()):
             if not f.is_file():
                 continue
-            rel = f"assets/{f.name}"
-            suffix = f.suffix.lower()
-            if suffix == ".rknn":
-                models.append(rel)
-            elif suffix == ".txt":
-                labels.append(rel)
-            elif suffix in (".mp4", ".avi", ".mkv"):
-                videos.append(rel)
+            cat = _category(f.suffix)
+            if cat:
+                groups[cat].append(f"assets/{f.name}")
+    return {"models": groups["model"], "labels": groups["label"], "videos": groups["video"]}
 
-    return {"models": models, "labels": labels, "videos": videos}
+
+@router.get("/apps/{name}/assets")
+async def list_assets(name: str):
+    return await run_in_threadpool(_list_assets_sync, name)
 
 
 @router.post("/apps/{name}/assets/upload")
@@ -115,18 +111,12 @@ async def upload_asset(
     }
 
 
-@router.delete("/apps/{name}/assets")
-async def delete_asset(name: str, path: str):
-    """删除 assets/ 下的单个资源文件（模型/视频/标签）。
-
-    - path: 相对路径，如 assets/yolov8.rknn、assets/labels.txt
-    - 仅允许删除受支持的文件类型（.rknn / .txt / .mp4 / .avi / .mkv）
-    """
+def _delete_asset_sync(name: str, path: str):
     app_dir = application_directory(APPS_ROOT, name)
 
     # 防路径穿越：规范化后必须在 app_dir/assets 内
     fname = Path(path).name
-    if not fname or fname != Path(path).name or path.startswith("/") or ".." in path:
+    if not fname or path.startswith("/") or ".." in path:
         raise HTTPException(status_code=400, detail="非法路径")
 
     cat = _category(Path(fname).suffix)
@@ -146,3 +136,13 @@ async def delete_asset(name: str, path: str):
 
     target.unlink()
     return {"ok": True, "path": f"assets/{fname}", "category": cat}
+
+
+@router.delete("/apps/{name}/assets")
+async def delete_asset(name: str, path: str):
+    """删除 assets/ 下的单个资源文件（模型/视频/标签）。
+
+    - path: 相对路径，如 assets/yolov8.rknn、assets/labels.txt
+    - 仅允许删除受支持的文件类型（.rknn / .txt / .mp4 / .avi / .mkv）
+    """
+    return await run_in_threadpool(_delete_asset_sync, name, path)

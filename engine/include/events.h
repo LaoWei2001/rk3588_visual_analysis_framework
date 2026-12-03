@@ -49,6 +49,10 @@ class EventValue
     explicit EventValue(const std::string &value, Type type = STRING) : type_(type), text_(value)
     {
     }
+    /** @brief 从 C 字符串构造事件值；避免字面量意外匹配 bool 重载。 */
+    explicit EventValue(const char *value, Type type = STRING) : type_(type), text_(value ? value : "")
+    {
+    }
     /** @brief 把一个数值放进事件，例如识别分数或距离。
      * @param value 普通数值，例如 0.95；整数可写成 3.0，或直接用 event_field("count", 3)。
      * @return 得到数值类型的事件值。

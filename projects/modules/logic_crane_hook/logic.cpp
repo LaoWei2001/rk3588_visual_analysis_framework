@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../../common/crane_utils.h"
 #include "detection_utils.h"
 #include "hook_geometry.h"
 #include "hook_guard.h"
@@ -38,11 +39,7 @@ struct HookLogicState
     cv::Point dynamic_center{-1, -1};
 };
 
-void draw_outlined_status(ChannelContext *ctx, const char *text, const cv::Point &pos, const cv::Scalar &foreground)
-{
-    draw_text(ctx, text, pos, foreground, 0.7, 1, DrawCommand::ALL,
-              /*shadow_enabled=*/true, cv::Scalar(15, 45, 90), 2);
-}
+using crane_safety::draw_outlined_status;
 
 void initialize_controls(ChannelContext *ctx, HookLogicState &state)
 {

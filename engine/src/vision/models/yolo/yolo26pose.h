@@ -94,7 +94,6 @@ class Yolo26Pose final : public ModelBase
 
     rknn_context context_ = 0;
     rknn_tensor_attr input_attr_{};
-    rknn_tensor_attr input_io_attr_{};
     rknn_tensor_attr output_attr_{};
 
     int model_width_ = 0;

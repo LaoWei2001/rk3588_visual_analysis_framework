@@ -335,7 +335,7 @@ bool remote_dataset_active(int channel)
 
 void remote_dataset_observe(ChannelContext &ctx, const std::shared_ptr<const AppRuntimeSnapshot> &runtime)
 {
-    std::lock_guard<std::mutex> lock(mutex);
+    std::unique_lock<std::mutex> lock(mutex);
     if (!running.load())
         return;
     const auto found = tasks.find(ctx.chnId);
@@ -405,9 +405,23 @@ void remote_dataset_observe(ChannelContext &ctx, const std::shared_ptr<const App
                     "_" + std::to_string(task->matched);
         image->frame = ctx.frame_id;
         image->timestamp = ctx.unix_ms;
-        jobs.push_back({task, image, frame->clone(), bytes});
         raw_bytes += bytes;
         ++task->encoding;
+        lock.unlock();
+        cv::Mat cloned_frame;
+        try
+        {
+            cloned_frame = frame->clone();
+        }
+        catch (...)
+        {
+            lock.lock();
+            raw_bytes -= bytes;
+            --task->encoding;
+            throw;
+        }
+        lock.lock();
+        jobs.push_back({task, image, std::move(cloned_frame), bytes});
         wake.notify_one();
     }
     catch (const std::exception &e)

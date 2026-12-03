@@ -309,7 +309,8 @@ def sync_services_for_running_app() -> Dict[str, List[str]]:
             )
             if active and binding_matches:
                 # 设备守护统一编排自启，避免 systemd 绕过视觉 App 的绑定关系。
-                _run(["systemctl", "disable", MANAGED[key]["unit"]])
+                if status.get("autostart"):
+                    _run(["systemctl", "disable", MANAGED[key]["unit"]])
                 continue
             if not active and not waiting_autostart:
                 continue

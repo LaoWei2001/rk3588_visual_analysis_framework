@@ -137,7 +137,6 @@ def snapshot_device_image(image: DeviceImage, target: Path, checkpoint: Callable
                     require_space(target.parent, len(chunk))
                     output.write(chunk)
                     output.flush()
-                    require_space(target.parent)
             if copied != image.size or identity(os.fstat(source.fileno())) != image.version:
                 raise JobError(409, f'图片在读取时发生了变化，请重试：{image.path}')
     except OSError as exc:

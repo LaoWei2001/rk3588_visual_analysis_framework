@@ -48,6 +48,8 @@ struct ChannelLogicSnapshot
     ChannelOnlineState online_state = CH_ONLINE; /*!< 快照时刻的在线状态 */
     uint64_t online_state_changed_steady_ms = 0;
     std::string logic_name;
+    std::string src_type;   /*!< 通道视频源类型: "rtsp" / "file" / "usb" */
+    std::string stream_url; /*!< 通道流地址，非 rtsp 时可能为空或本地路径 */
     std::shared_ptr<const LogicOutputSet> outputs;
 
   private:

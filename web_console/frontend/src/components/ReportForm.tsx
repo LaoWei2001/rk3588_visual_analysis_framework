@@ -99,7 +99,7 @@ export default function ReportForm({
       setContracts(current => configSignature(current) === configSignature(availableContracts) ? current : availableContracts)
       const definitions = [...logics.channel_logics, ...logics.global_logics]
       setLogicDefs(current => configSignature(current) === configSignature(definitions) ? current : definitions)
-    }, { enabled: !!appName && !busy, scope: appName, immediate: false })
+    }, { enabled: !!appName && !busy, scope: appName, immediate: false, intervalMs: 5000 })
 
   const refreshEvents = useCallback(() => {
     if (!appName) return

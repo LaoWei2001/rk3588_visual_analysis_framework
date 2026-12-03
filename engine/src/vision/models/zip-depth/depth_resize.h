@@ -58,4 +58,15 @@ inline void resize_depth(const cv::Mat &source, cv::Mat &destination, cv::Size s
         }
     }
 }
+
+inline cv::Mat acquire_depth_output(std::vector<cv::Mat> &pool, int width, int height)
+{
+    for (auto &slot : pool)
+        if (slot.u && CV_XADD(&slot.u->refcount, 0) == 1)
+            return slot;
+    cv::Mat output(height, width, CV_32FC1);
+    if (pool.size() < 4)
+        pool.push_back(output);
+    return output;
+}
 } // namespace zip_depth

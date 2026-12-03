@@ -172,14 +172,9 @@ class LogicSession
      * @endcode
      */
     LogicSession(const LogicSession &) = delete;
-    /** @brief 禁止复制赋值，避免复制资源或跟踪状态；共享实例请借用引用。
-     * 示例：
-     * @code
-     * auto &borrowed = session;
-     * (void)borrowed;
-     * @endcode
-     */
     LogicSession &operator=(const LogicSession &) = delete;
+    LogicSession(LogicSession &&) noexcept;
+    LogicSession &operator=(LogicSession &&) noexcept;
 
   private:
     struct Impl;

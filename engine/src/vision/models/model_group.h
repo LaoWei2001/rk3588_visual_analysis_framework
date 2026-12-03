@@ -35,8 +35,8 @@ class ModelGroup
                              const std::vector<unsigned char> &succeeded, const std::vector<ModelPerfStat> &child_perf,
                              std::vector<AlgoResult> &results, ModelPerfStat *perf = nullptr) const;
 
-  private:
     static void nms_inplace(std::vector<AlgoResult> &results, float threshold);
 
+  private:
     std::vector<Entry> entries_;
 };

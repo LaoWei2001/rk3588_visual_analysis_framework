@@ -70,6 +70,11 @@ class MotionDetector
     uint64_t candidate_since_ms_ = 0;
     uint64_t stable_since_ms_ = 0;
     uint64_t suppress_until_ms_ = 0;
+    cv::Size cached_prepared_size_;
+    cv::Size cached_source_size_;
+    std::vector<cv::Point> cached_mask_polygon_;
+    cv::Mat cached_mask_;
+    int cached_mask_valid_pixels_ = 0;
 };
 
 } // namespace crane_safety

@@ -2,6 +2,9 @@
 #include "../ppe_guard.h"
 // 850T platform occupancy. Geometry and all track decisions use the SDK business canvas.
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <channel.h>
 #include <drawing.h>
 #include <events.h>
@@ -49,13 +52,26 @@ struct State
     bool started = false;
     std::map<int, uint64_t> initial_candidates;
     Polygon platform, blind;
+    std::string cached_platform_text, cached_blind_text, cached_person_csv;
+    cv::Size cached_poly_canvas;
+    Polygon cached_param_platform, cached_param_blind;
+    std::vector<std::string> cached_person_labels;
 };
 
-const cv::Scalar green(110, 210, 100), cyan(230, 210, 60), amber(30, 180, 250), red(40, 50, 240);
+const cv::Scalar green(110, 215, 95), cyan(235, 205, 50), amber(30, 175, 245), red(68, 68, 239);
+const cv::Scalar status_green(94, 197, 34);
+const cv::Scalar hud_bg(26, 22, 18), hud_border(88, 78, 68), hud_divider(76, 68, 60);
+const cv::Scalar text_primary(248, 245, 242), text_secondary(224, 220, 216), text_muted(186, 180, 172);
+const cv::Scalar bar_track(68, 60, 52);
 
-inline void caption(ChannelContext *ctx, const std::string &s, Point p, const cv::Scalar &color)
+const int hud_width = 166;
+const int hud_margin_right = 10;
+const int hud_top = 14;
+
+inline void hud_text(ChannelContext *ctx, const std::string &s, Point p, const cv::Scalar &color,
+                     double scale = 0.36, int thickness = 1)
 {
-    draw_text(ctx, s.c_str(), p, color, 0.53, 1, DrawCommand::ALL, true);
+    draw_text(ctx, s.c_str(), p, color, scale, thickness, DrawCommand::ALL, true, cv::Scalar(0, 0, 0), 1);
 }
 
 inline bool crosses_gate(Point a, Point b, Point g, Point h)
@@ -103,12 +119,63 @@ inline bool assign_return(int track, const ReturnCandidates &candidates, std::ma
     return false;
 }
 
-inline void update(ChannelContext *ctx, State &s)
+inline Polygon parse_polygon(const std::string &text, cv::Size canvas)
 {
-    const auto *platform = ctx->roi_polygon_at(roi_find(ctx, ctx->param_string("platform_roi").c_str()));
-    const auto *blind = ctx->roi_polygon_at(roi_find(ctx, ctx->param_string("blind_roi").c_str()));
-    const bool geometry = platform && blind && platform != blind && platform->size() >= 3 && blind->size() >= 3 &&
-                          cv::contourArea(*platform) > 1 && cv::contourArea(*blind) > 1 &&
+    std::vector<double> values;
+    const char *cur = text.c_str();
+    while (*cur)
+    {
+        if (std::isdigit(static_cast<unsigned char>(*cur)) || *cur == '-' || *cur == '+' || *cur == '.')
+        {
+            char *end = nullptr;
+            const double val = std::strtod(cur, &end);
+            if (end != cur)
+            {
+                if (!std::isfinite(val))
+                    return {};
+                values.push_back(val);
+                cur = end;
+                continue;
+            }
+        }
+        ++cur;
+    }
+    if (values.size() < 6 || (values.size() % 2) != 0)
+        return {};
+    bool normalized = true;
+    for (double v : values)
+        if (v < 0.0 || v > 1.0)
+            normalized = false;
+    Polygon poly;
+    poly.reserve(values.size() / 2);
+    const double sx = normalized ? static_cast<double>(canvas.width) : 1.0;
+    const double sy = normalized ? static_cast<double>(canvas.height) : 1.0;
+    for (size_t i = 0; i < values.size(); i += 2)
+        poly.emplace_back(cvRound(values[i] * sx), cvRound(values[i + 1] * sy));
+    return poly;
+}
+
+inline int update(ChannelContext *ctx, State &s, bool show_zones = false, bool show_foot_points = false)
+{
+    const auto *roi_platform = ctx->roi_polygon_at(roi_find(ctx, ctx->param_string("platform_roi").c_str()));
+    const auto *roi_blind = ctx->roi_polygon_at(roi_find(ctx, ctx->param_string("blind_roi").c_str()));
+    const cv::Size canvas = ctx->business_size();
+    const std::string platform_text = roi_platform ? std::string() : ctx->param_string("platform_polygon");
+    const std::string blind_text = roi_blind ? std::string() : ctx->param_string("blind_polygon");
+    if (s.cached_poly_canvas != canvas || s.cached_platform_text != platform_text || s.cached_blind_text != blind_text)
+    {
+        s.cached_poly_canvas = canvas;
+        s.cached_platform_text = platform_text;
+        s.cached_blind_text = blind_text;
+        s.cached_param_platform = platform_text.empty() ? Polygon{} : parse_polygon(platform_text, canvas);
+        s.cached_param_blind = blind_text.empty() ? Polygon{} : parse_polygon(blind_text, canvas);
+    }
+    const Polygon *platform =
+        roi_platform ? roi_platform : (s.cached_param_platform.size() >= 3 ? &s.cached_param_platform : nullptr);
+    const Polygon *blind =
+        roi_blind ? roi_blind : (s.cached_param_blind.size() >= 3 ? &s.cached_param_blind : nullptr);
+    const bool geometry = platform && blind && platform != blind && *platform != *blind && platform->size() >= 3 &&
+                          blind->size() >= 3 && cv::contourArea(*platform) > 1 && cv::contourArea(*blind) > 1 &&
                           (*platform)[0] != (*platform)[1];
     const uint64_t now = ctx->timestamp_ms;
     const uint64_t confirm = ctx->param_int("missing_ms");
@@ -139,14 +206,22 @@ inline void update(ChannelContext *ctx, State &s)
     const bool initial_window = valid && ctx->param_bool("initialize_visible") && now - s.initial_time <= 4000;
     s.previous = now;
 
-    if (geometry)
+    if (geometry && show_zones)
     {
-        draw_polyline(ctx, *platform, green, 2, 1.0, true);
-        draw_polyline(ctx, *blind, amber, 2, 1.0, true);
-        draw_line(ctx, (*platform)[0], (*platform)[1], cyan, 4);
+        draw_poly_filled(ctx, *platform, green, 0.10);
+        draw_poly_filled(ctx, *blind, amber, 0.16);
+        draw_polyline(ctx, *platform, green, 2, 0.95, true);
+        draw_polyline(ctx, *blind, amber, 2, 0.95, true);
+        draw_line(ctx, (*platform)[0], (*platform)[1], cyan, 3);
     }
 
-    const auto labels = ppe_guard::split_labels(ctx->param_string("person_labels"));
+    const std::string person_csv = ctx->param_string("person_labels");
+    if (person_csv != s.cached_person_csv || s.cached_person_labels.empty())
+    {
+        s.cached_person_csv = person_csv;
+        s.cached_person_labels = ppe_guard::split_labels(person_csv);
+    }
+    const auto &labels = s.cached_person_labels;
     const float score = ctx->param_float("person_min_score");
     const int gate_height = ctx->param_int("gate_standing_height");
     const int machine_height = ctx->param_int("machine_standing_height");
@@ -318,9 +393,16 @@ inline void update(ChannelContext *ctx, State &s)
             v->approaching = true;
         v->last = p;
         v->seen = now;
+        if (inside && show_foot_points)
+        {
+            const cv::Scalar foot_color = at_blind ? amber : green;
+            draw_rect(ctx, {p.x - 3, p.y - 5, 6, 10}, foot_color, -1, 0.92);
+            draw_rect(ctx, {p.x - 5, p.y - 8, 10, 16}, text_primary, 1, 0.75);
+        }
         if (at_blind && v->approaching && v->evidence.empty() && now >= v->next_evidence)
         {
-            draw_circle(ctx, p, 6, amber, 2);
+            if (show_foot_points)
+                draw_circle(ctx, p, 6, amber, 2);
             EventRequest e;
             e.event_type = "machine_entry_evidence";
             e.message = "人员到达机台盲区边界";
@@ -358,31 +440,103 @@ inline void update(ChannelContext *ctx, State &s)
         else if (valid && !observed.count(v.track) && now - v.seen >= confirm)
             ++missing_elsewhere;
     }
-    draw_rect(ctx, {8, 8, 382, 64}, {24, 28, 30}, -1, 0.83);
-    caption(ctx,
-            "可见 " + (valid ? std::to_string(visible) : std::string("--")) + "   在场 " +
-                std::to_string(s.visits.size()) + "   机内 " + std::to_string(hidden),
-            {16, 34}, green);
-    const std::string status = !geometry               ? "请校准平台和盲区"
-                               : !valid                ? "推理中断"
-                               : alarms                ? "机内滞留超时"
-                               : untracked             ? "人员跟踪待确认"
-                               : missing_elsewhere     ? "平台人员位置待核实"
-                               : visible_without_entry ? "入场记录待核实"
-                               : hidden                ? "机内计时"
-                                                       : "监测中";
-    caption(ctx, status + "   " + std::to_string(longest / 1000) + " / " + std::to_string(timeout / 1000) + " 秒",
-            {16, 60}, alarms ? red : amber);
-    int row = 0;
+    if (geometry && alarms > 0)
+    {
+        draw_poly_filled(ctx, *blind, red, 0.24);
+        draw_polyline(ctx, *blind, red, 2, 1.0, true);
+    }
+
+    std::vector<std::pair<int, uint64_t>> active_hidden;
+    for (const auto &entry : s.visits)
+        if (entry.second.hidden)
+            active_hidden.emplace_back(entry.second.id, now - entry.second.seen);
+
+    const bool attention = !geometry || !valid || untracked || missing_elsewhere || visible_without_entry;
+    const cv::Scalar accent = alarms > 0 ? red : (hidden > 0 || attention) ? amber : status_green;
+    const std::string header = !geometry               ? "机台监测 · 请校准区域"
+                               : !valid                ? "机台监测 · 推理中断"
+                               : alarms > 0            ? "机台报警 · 滞留超时"
+                               : untracked             ? "机台监测 · 跟踪待确认"
+                               : missing_elsewhere     ? "机台监测 · 位置待核实"
+                               : visible_without_entry ? "机台监测 · 入场待核实"
+                               : hidden > 0            ? "机台监测 · 机内计时"
+                                                       : "机台监测 · 正常";
+    const cv::Scalar header_color = alarms > 0 ? red : (hidden > 0 || attention) ? amber : text_primary;
+
+    const int shown_hidden = std::min(static_cast<int>(active_hidden.size()), 4);
+    const int hidden_rows_h = shown_hidden > 0 ? (6 + 20 * shown_hidden) : 0;
+    const int legend_h = show_zones ? 26 : 0;
+    const int card_x = std::max(8, ctx->business_size().width - hud_width - hud_margin_right);
+    const int card_y = hud_top;
+    const int card_h = 146 + hidden_rows_h + legend_h;
+
+    // Unified right-top dark-glass card (leaves top-left camera timestamp completely clear).
+    draw_rect(ctx, {card_x, card_y, hud_width, card_h}, hud_bg, -1, 0.76);
+    draw_rect(ctx, {card_x, card_y, hud_width, card_h}, alarms > 0 ? red : hud_border, 1, alarms > 0 ? 0.95 : 0.65);
+    draw_rect(ctx, {card_x, card_y, 3, card_h}, accent, -1, 0.95);
+
+    draw_rect(ctx, {card_x + 11, card_y + 13, 5, 9}, accent, -1, 1.0);
+    hud_text(ctx, header, {card_x + 21, card_y + 24}, header_color, 0.41, 1);
+    draw_line(ctx, {card_x + 10, card_y + 34}, {card_x + hud_width - 10, card_y + 34}, hud_divider, 1);
+
+    const int col_x[3] = {card_x + 12, card_x + 63, card_x + 114};
+    hud_text(ctx, "平台人数", {col_x[0], card_y + 54}, text_muted, 0.33, 1);
+    hud_text(ctx, "平台可见", {col_x[1], card_y + 54}, text_muted, 0.33, 1);
+    hud_text(ctx, "机内盲区", {col_x[2], card_y + 54}, text_muted, 0.33, 1);
+
+    const std::string present_str = std::to_string(s.visits.size());
+    const std::string visible_str = valid ? std::to_string(visible) : "--";
+    const std::string hidden_str = std::to_string(hidden);
+    const auto num_offset = [](const std::string &v) { return v.size() <= 1 ? 14 : 9; };
+
+    hud_text(ctx, present_str, {col_x[0] + num_offset(present_str), card_y + 88}, text_primary, 0.60, 2);
+    hud_text(ctx, visible_str, {col_x[1] + num_offset(visible_str), card_y + 88}, text_secondary, 0.60, 2);
+    hud_text(ctx, hidden_str, {col_x[2] + num_offset(hidden_str), card_y + 88},
+             alarms > 0 ? red : hidden > 0 ? amber : text_muted, 0.60, 2);
+
+    draw_line(ctx, {card_x + 10, card_y + 98}, {card_x + hud_width - 10, card_y + 98}, hud_divider, 1);
+
+    const cv::Scalar timer_color = alarms > 0 ? red : hidden > 0 ? amber : text_muted;
+    hud_text(ctx,
+             "机内计时  " + std::to_string(longest / 1000) + " / " + std::to_string(timeout / 1000) + " 秒",
+             {card_x + 12, card_y + 119}, timer_color, 0.35, 1);
+
+    const int bar_x = card_x + 12;
+    const int bar_y = card_y + 128;
+    const int bar_w = hud_width - 22;
+    draw_rect(ctx, {bar_x, bar_y, bar_w, 6}, bar_track, -1, 0.90);
+    if (hidden > 0 && timeout > 0)
+    {
+        const double ratio = std::min(1.0, static_cast<double>(longest) / static_cast<double>(timeout));
+        const int fill_w = std::max(4, static_cast<int>(std::lround(bar_w * ratio)));
+        draw_rect(ctx, {bar_x, bar_y, fill_w, 6}, alarms > 0 ? red : amber, -1, 0.95);
+    }
+
+    for (int r = 0; r < shown_hidden; ++r)
+    {
+        const auto &item = active_hidden[static_cast<size_t>(r)];
+        hud_text(ctx, "#" + std::to_string(item.first) + "  盲区滞留  " + std::to_string(item.second / 1000) + " 秒",
+                 {card_x + 12, card_y + 154 + 20 * r}, item.second >= timeout ? red : amber, 0.34, 1);
+    }
+
+    if (show_zones)
+    {
+        const int leg_y = card_y + 144 + hidden_rows_h;
+        draw_line(ctx, {card_x + 10, leg_y}, {card_x + hud_width - 10, leg_y}, hud_divider, 1);
+        draw_rect(ctx, {card_x + 12, leg_y + 10, 7, 6}, green, -1, 0.95);
+        hud_text(ctx, "平台", {card_x + 22, leg_y + 18}, text_muted, 0.30, 1);
+        draw_rect(ctx, {card_x + 62, leg_y + 10, 7, 6}, cyan, -1, 0.95);
+        hud_text(ctx, "楼梯口", {card_x + 72, leg_y + 18}, text_muted, 0.30, 1);
+        draw_rect(ctx, {card_x + 118, leg_y + 10, 7, 6}, amber, -1, 0.95);
+        hud_text(ctx, "盲区", {card_x + 128, leg_y + 18}, text_muted, 0.30, 1);
+    }
+
     for (auto &entry : s.visits)
     {
         Visit &v = entry.second;
         if (!v.hidden)
             continue;
         const uint64_t elapsed = now - v.seen;
-        if (row < 8)
-            caption(ctx, "#" + std::to_string(v.id) + " 机内 " + std::to_string(elapsed / 1000) + " 秒",
-                    {16, 94 + 24 * row++}, elapsed >= timeout ? red : amber);
         if (!valid || elapsed < timeout || v.reported || now < v.next_alarm)
             continue;
         EventRequest e;
@@ -398,5 +552,6 @@ inline void update(ChannelContext *ctx, State &s)
     ctx->publish_int("hidden_count", hidden);
     ctx->publish_int("alarm_count", alarms);
     ctx->publish_bool("observation_valid", valid);
+    return card_y + card_h;
 }
 } // namespace machine_presence

@@ -343,8 +343,7 @@ def _set_timezone(req: TimezoneRequest):
     return {"ok": True, **_response()}
 
 
-@router.put("/system/daily-reboot")
-async def set_daily_reboot(req: DailyRebootRequest):
+def _set_daily_reboot_sync(req: DailyRebootRequest):
     try:
         reboot_time = _normalize_time(req.time)
         _write_units(reboot_time)
@@ -370,3 +369,8 @@ async def set_daily_reboot(req: DailyRebootRequest):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"安装定时重启失败：{exc}")
     return {"ok": True, **_response()}
+
+
+@router.put("/system/daily-reboot")
+async def set_daily_reboot(req: DailyRebootRequest):
+    return await asyncio.to_thread(_set_daily_reboot_sync, req)

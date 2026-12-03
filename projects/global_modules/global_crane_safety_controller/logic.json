@@ -5,18 +5,18 @@
   ],
   "event_types": [
     {
-      "id": "crane_hook_outside",
-      "label": "吊钩超出安全圆",
+      "id": "skewLifting",
+      "label": "吊钩歪拉斜吊",
       "help": "不区分行车运动或静止，吊钩越界确认后触发。"
     },
     {
-      "id": "crane_moving_intrusion",
-      "label": "运动期间人员入侵",
+      "id": "personIntrusion",
+      "label": "行车下方人员入侵",
       "help": "行车处于运动状态且投影灯稳定后，人员进入投影区域时触发。"
     },
     {
-      "id": "crane_still_no_helmet",
-      "label": "静止期间未戴安全帽",
+      "id": "helmetDetection",
+      "label": "安全帽检测",
       "help": "行车处于静止状态且关灯画面稳定后，检测到未戴安全帽人员时触发。"
     }
   ],
@@ -124,7 +124,8 @@
     { "key": "hook_center_x", "type": "number", "label": "吊钩中心X" },
     { "key": "hook_center_y", "type": "number", "label": "吊钩中心Y" },
     { "key": "person_count", "type": "number", "label": "区域内人数" },
-    { "key": "unhelmeted_count", "type": "number", "label": "未戴安全帽人数" }
+    { "key": "unhelmeted_count", "type": "number", "label": "未戴安全帽人数" },
+    { "key": "camera_ip", "type": "string", "label": "摄像头IP" }
   ],
   "actions": [
     {

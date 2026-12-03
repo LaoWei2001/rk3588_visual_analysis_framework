@@ -25,6 +25,7 @@ struct RtspStreamer
     std::atomic<bool> preview_client_active{false};
     std::mutex frame_mutex, media_mutex;
     std::shared_ptr<const ChannelPreviewFrame> pending_frame;
+    std::array<std::shared_ptr<ChannelPreviewFrame>, 3> frame_pool;
     std::map<std::string, uint64_t> leases;
     GWeakRef media_ref;
     RtspStreamer()

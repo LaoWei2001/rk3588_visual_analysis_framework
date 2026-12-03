@@ -100,4 +100,37 @@ std::vector<RoiZone> make_roi_zones(const std::vector<RoiZoneConfig> &zones,
  */
 TargetQueryResult query_targets(const std::vector<AlgoResult> *results, const std::vector<RoiZone> *rois = nullptr,
                                 const TargetQuery &query = TargetQuery(), bool inference_valid = true);
+
+/** @brief 与 query_targets() 相同，同时将全部匹配目标指针写入调用方复用的 matches 容器（零额外分配）。 */
+TargetQueryResult query_targets(const std::vector<AlgoResult> *results, const std::vector<RoiZone> *rois,
+                                const TargetQuery &query, std::vector<const AlgoResult *> &matches,
+                                bool inference_valid = true);
+
+/** @brief 按名称在 ROI 列表中查找区域索引；找不到或参数为空返回 ROI_NONE。 */
+int roi_find(const std::vector<RoiZone> *rois, const char *name);
+
+/** @brief 判断目标框锚点是否落入 ROI 列表中指定区域（支持 ROI_FRAME / ROI_ALL / 下标）。 */
+int roi_contains(const std::vector<RoiZone> *rois, const cv::Rect &box, int idx,
+                 TargetAnchor anchor = TargetAnchor::Center);
+
+/** @brief 从检测结果列表中按 model_id 查找首个分割结果；model_id 为空时取首个有效分割结果。 */
+inline const AlgoResult *find_segmentation_result(const std::vector<AlgoResult> *results,
+                                                  const std::string &model_id = "")
+{
+    if (results)
+        for (const auto &result : *results)
+            if (!result.boxMask.empty() && (model_id.empty() || result.model_id == model_id))
+                return &result;
+    return nullptr;
+}
+
+/** @brief 从检测结果列表中按 model_id 查找首个深度结果；model_id 为空时取首个有效深度结果。 */
+inline const AlgoResult *find_depth_result(const std::vector<AlgoResult> *results, const std::string &model_id = "")
+{
+    if (results)
+        for (const auto &result : *results)
+            if (result.is_depth() && (model_id.empty() || result.model_id == model_id))
+                return &result;
+    return nullptr;
+}
 } // namespace vision

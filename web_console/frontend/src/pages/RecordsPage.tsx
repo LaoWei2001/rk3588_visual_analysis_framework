@@ -7,13 +7,10 @@ import {
   type EventRecord, type RecordJsonResponse,
 } from '../api/client'
 import './RecordsPage.css'
+import { formatBytes } from '../utils/formatBytes'
 import { downloadToComputer, localDownloadHint } from '../utils/localFiles'
 
-function fmtBytes(value: number): string {
-  if (value < 1024) return `${value} B`
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(0)} KB`
-  return `${(value / 1024 / 1024).toFixed(1)} MB`
-}
+const fmtBytes = (value: number): string => formatBytes(value, { largeDecimals: 1, smallDecimals: 0 })
 
 function fmtTime(value: string | number): string {
   if (typeof value === 'string') return value
@@ -99,9 +96,13 @@ function Inbox({ appName }: { appName: string }) {
 
   useEffect(() => {
     setLoading(true)
-    load()
-    const timer = setInterval(load, 4000)
-    return () => { clearInterval(timer); ++loadSequence.current }
+    void load()
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void load()
+    }, 4000)
+    const visible = () => { if (document.visibilityState === 'visible') void load() }
+    document.addEventListener('visibilitychange', visible)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', visible); ++loadSequence.current }
   }, [load, revision])
 
   useEffect(() => { setNotice('') }, [scope])

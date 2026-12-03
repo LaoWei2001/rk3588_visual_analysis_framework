@@ -4,6 +4,8 @@
 #include <global.h>
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -117,55 +119,104 @@ crane_safety::HardwareConfig read_hardware_config(GlobalContext *gctx)
     return config;
 }
 
+std::string extract_rtsp_camera_ip(const ChannelLogicSnapshot *snapshot)
+{
+    if (!snapshot || snapshot->src_type != "rtsp" || snapshot->stream_url.empty())
+        return "";
+
+    const std::string &url = snapshot->stream_url;
+    const size_t scheme_pos = url.find("://");
+    if (scheme_pos == std::string::npos)
+        return "";
+    std::string scheme = url.substr(0, scheme_pos);
+    for (char &ch : scheme)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (scheme != "rtsp" && scheme != "rtsps")
+        return "";
+
+    const size_t auth_start = scheme_pos + 3;
+    const size_t auth_end = url.find_first_of("/?#", auth_start);
+    std::string authority =
+        auth_end == std::string::npos ? url.substr(auth_start) : url.substr(auth_start, auth_end - auth_start);
+    const size_t at_pos = authority.rfind('@');
+    if (at_pos != std::string::npos)
+        authority.erase(0, at_pos + 1);
+    if (authority.empty())
+        return "";
+
+    if (authority.front() == '[')
+    {
+        const size_t close_pos = authority.find(']');
+        if (close_pos == std::string::npos)
+            return "";
+        std::string ip6 = authority.substr(1, close_pos - 1);
+        const size_t zone_pos = ip6.find('%');
+        if (zone_pos != std::string::npos)
+            ip6.erase(zone_pos);
+        struct in6_addr addr6;
+        return inet_pton(AF_INET6, ip6.c_str(), &addr6) == 1 ? ip6 : "";
+    }
+
+    const size_t colon_pos = authority.find(':');
+    const std::string host = colon_pos == std::string::npos ? authority : authority.substr(0, colon_pos);
+    struct in_addr addr4;
+    return inet_pton(AF_INET, host.c_str(), &addr4) == 1 ? host : "";
+}
+
+void submit_alarm_event(GlobalContext *gctx, EventRequest &request, int channel_id, bool crane_moving)
+{
+    auto add_field = [&](const EventField &field) {
+        request.fields.set_value(field.key, field.value);
+    };
+    request.source_channel_id = channel_id;
+    request.evidence_channel_ids = {channel_id};
+    add_field(event_field("source_channel_id", channel_id));
+    add_field(event_field("crane_moving", crane_moving));
+
+    const std::string camera_ip = extract_rtsp_camera_ip(gctx ? gctx->channel(channel_id) : nullptr);
+    if (!camera_ip.empty())
+        add_field(event_field("camera_ip", camera_ip));
+
+    report_event(gctx, request);
+}
+
 void report_hook_alarm(GlobalContext *gctx, int channel_id, bool crane_moving, const ChannelInput *input)
 {
     EventRequest request;
-    request.event_type = "crane_hook_outside";
+    request.event_type = "skewLifting";
     request.message = "吊钩中心超出安全圆范围";
-    request.source_channel_id = channel_id;
-    request.evidence_channel_ids = {channel_id};
     request.fields = {
-        event_field("source_channel_id", channel_id),
-        event_field("crane_moving", crane_moving),
         event_field("hook_visible", input ? input->get_bool("hook_visible") : false),
         event_field("hook_distance", input ? input->get_number("hook_distance") : 0.0),
         event_field("hook_center_x", input ? input->get_int("hook_center_x") : 0),
         event_field("hook_center_y", input ? input->get_int("hook_center_y") : 0),
     };
-    report_event(gctx, request);
+    submit_alarm_event(gctx, request, channel_id, crane_moving);
 }
 
 void report_intrusion_alarm(GlobalContext *gctx, int channel_id, const ChannelInput *input)
 {
     EventRequest request;
-    request.event_type = "crane_moving_intrusion";
+    request.event_type = "personIntrusion";
     request.message = "行车运动期间投影灯区域内检测到人员";
-    request.source_channel_id = channel_id;
-    request.evidence_channel_ids = {channel_id};
     request.fields = {
-        event_field("source_channel_id", channel_id),
-        event_field("crane_moving", true),
         event_field("roi_available", input ? input->get_bool("intrusion_roi_available") : false),
         event_field("person_count", input ? input->get_int("intrusion_person_count") : 0),
     };
-    report_event(gctx, request);
+    submit_alarm_event(gctx, request, channel_id, true);
 }
 
 void report_helmet_alarm(GlobalContext *gctx, int channel_id, const ChannelInput *input)
 {
     EventRequest request;
-    request.event_type = "crane_still_no_helmet";
+    request.event_type = "helmetDetection";
     request.message = "行车静止期间下方区域内检测到未佩戴安全帽人员";
-    request.source_channel_id = channel_id;
-    request.evidence_channel_ids = {channel_id};
     request.fields = {
-        event_field("source_channel_id", channel_id),
-        event_field("crane_moving", false),
         event_field("roi_available", input ? input->get_bool("helmet_roi_available") : false),
         event_field("person_count", input ? input->get_int("helmet_person_count") : 0),
         event_field("unhelmeted_count", input ? input->get_int("unhelmeted_count") : 0),
     };
-    report_event(gctx, request);
+    submit_alarm_event(gctx, request, channel_id, false);
 }
 
 } // namespace

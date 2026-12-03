@@ -237,21 +237,7 @@ void pipeline_channel_offline(int chnId)
         }
         ch.offline_ts_ms = steady_now_ms();
         ts = ch.offline_ts_ms;
-        /* 清空全部逻辑状态：断线/换源后旧变量不应残留 */
-        ch.last_results.clear();
-        ch.draw_cmds.clear();
-        ch.logic_state.reset();
-        ch.logic_outputs = empty_logic_output_snapshot();
-        ch.last_lazy_frame.reset();
-        ch.logic_display_frame.release();
-        ch.logic_frame_id = 0;
-        ch.last_logic_ts_ms = ts;
-        ch.published_frame_seq = 0;
-        ch.published_video_time_ms = -1;
-        ch.accept_results_after_seq = ch.input_frame_seq;
-        const int effective_infer =
-            channel_config && config_utils::is_channel_infer_enabled(*channel_config) && ch.infer_runtime_enable;
-        ch.commit_publication(runtime, ts, 0, 0, effective_infer);
+        reset_channel_publication_state(ch, runtime, channel_config, ts);
         pthread_mutex_unlock(&g_pCtrl->chn_mtx[chnId]);
         pthread_mutex_unlock(&g_process_mtx[chnId]);
     }
@@ -287,21 +273,7 @@ void pipeline_channel_online(int chnId)
         }
         ch.online_ts_ms = steady_now_ms();
         ts = ch.online_ts_ms;
-        /* 清空全部逻辑状态：重连/换源后从全新状态开始 */
-        ch.last_results.clear();
-        ch.draw_cmds.clear();
-        ch.logic_state.reset();
-        ch.logic_outputs = empty_logic_output_snapshot();
-        ch.last_lazy_frame.reset();
-        ch.logic_display_frame.release();
-        ch.logic_frame_id = 0;
-        ch.last_logic_ts_ms = ts;
-        ch.published_frame_seq = 0;
-        ch.published_video_time_ms = -1;
-        ch.accept_results_after_seq = ch.input_frame_seq;
-        const int effective_infer =
-            channel_config && config_utils::is_channel_infer_enabled(*channel_config) && ch.infer_runtime_enable;
-        ch.commit_publication(runtime, ts, 0, 0, effective_infer);
+        reset_channel_publication_state(ch, runtime, channel_config, ts);
         pthread_mutex_unlock(&g_pCtrl->chn_mtx[chnId]);
         pthread_mutex_unlock(&g_process_mtx[chnId]);
     }

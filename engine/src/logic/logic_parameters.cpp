@@ -490,46 +490,88 @@ bool LogicParameterSet::has(const char *key) const
     return key && find(key) != nullptr;
 }
 
-float LogicParameterSet::get_float(const char *key) const
+bool LogicParameterSet::try_get_float(const char *key, float *out) const
 {
     const LogicParameterValue *value = key ? find(key) : nullptr;
-    if (!value)
-        return 0.0f;
+    if (!out || !value)
+        return false;
     if (value->type == LogicParameterType::NUMBER && parameter_number_fits_float(value->number_value))
-        return static_cast<float>(value->number_value);
+    {
+        *out = static_cast<float>(value->number_value);
+        return true;
+    }
     if (value->type == LogicParameterType::INTEGER)
-        return static_cast<float>(value->integer_value);
-    return 0.0f;
+    {
+        *out = static_cast<float>(value->integer_value);
+        return true;
+    }
+    return false;
+}
+
+bool LogicParameterSet::try_get_int(const char *key, int64_t *out) const
+{
+    const LogicParameterValue *value = key ? find(key) : nullptr;
+    if (!out || !value || value->type != LogicParameterType::INTEGER)
+        return false;
+    *out = value->integer_value;
+    return true;
+}
+
+bool LogicParameterSet::try_get_bool(const char *key, bool *out) const
+{
+    const LogicParameterValue *value = key ? find(key) : nullptr;
+    if (!out || !value || value->type != LogicParameterType::BOOLEAN)
+        return false;
+    *out = value->bool_value;
+    return true;
+}
+
+bool LogicParameterSet::try_get_string(const char *key, std::string *out) const
+{
+    const LogicParameterValue *value = key ? find(key) : nullptr;
+    if (!out || !value || value->type != LogicParameterType::STRING)
+        return false;
+    *out = value->text_value;
+    return true;
+}
+
+bool LogicParameterSet::try_get_json(const char *key, std::string *out) const
+{
+    const LogicParameterValue *value = key ? find(key) : nullptr;
+    if (!out || !value || (value->type != LogicParameterType::ARRAY && value->type != LogicParameterType::OBJECT))
+        return false;
+    *out = value->text_value;
+    return true;
+}
+
+float LogicParameterSet::get_float(const char *key) const
+{
+    float out = 0.0f;
+    return try_get_float(key, &out) ? out : 0.0f;
 }
 
 int64_t LogicParameterSet::get_int(const char *key) const
 {
-    const LogicParameterValue *value = key ? find(key) : nullptr;
-    if (!value)
-        return 0;
-    if (value->type == LogicParameterType::INTEGER)
-        return value->integer_value;
-    return 0;
+    int64_t out = 0;
+    return try_get_int(key, &out) ? out : 0;
 }
 
 bool LogicParameterSet::get_bool(const char *key) const
 {
-    const LogicParameterValue *value = key ? find(key) : nullptr;
-    return value && value->type == LogicParameterType::BOOLEAN ? value->bool_value : false;
+    bool out = false;
+    return try_get_bool(key, &out) ? out : false;
 }
 
 std::string LogicParameterSet::get_string(const char *key) const
 {
-    const LogicParameterValue *value = key ? find(key) : nullptr;
-    return value && value->type == LogicParameterType::STRING ? value->text_value : std::string();
+    std::string out;
+    return try_get_string(key, &out) ? out : std::string();
 }
 
 std::string LogicParameterSet::get_json(const char *key) const
 {
-    const LogicParameterValue *value = key ? find(key) : nullptr;
-    if (!value || (value->type != LogicParameterType::ARRAY && value->type != LogicParameterType::OBJECT))
-        return std::string();
-    return value->text_value;
+    std::string out;
+    return try_get_json(key, &out) ? out : std::string();
 }
 
 bool logic_parameters_resolve(const std::string &logic_name, const std::string &parameters_json,

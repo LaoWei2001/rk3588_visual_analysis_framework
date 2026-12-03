@@ -380,7 +380,7 @@ export default function ReportContractEditor({
     if (dirty || !value) { setConflict(signature !== baseline.current); return }
     if (signature !== baseline.current) setDraft(clone(value))
     baseline.current = signature; setConflict(false)
-  }, { enabled: !!contract && !saving, scope: contractScope, immediate: false })
+  }, { enabled: !!contract && !saving, scope: contractScope, immediate: false, intervalMs: 4000 })
 
   useEffect(() => {
     fetchDeliveryAdapters(appName).then(setAdapters).catch(() => setAdapters([]))

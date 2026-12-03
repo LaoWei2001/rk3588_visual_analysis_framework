@@ -694,11 +694,16 @@ export default function LiveViewPage() {
         if (!disposed) setAppsLoading(false)
       }
     }
-    loadApps()
-    const timer = setInterval(loadApps, 1000)
+    void loadApps()
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void loadApps()
+    }, 1000)
+    const visible = () => { if (document.visibilityState === 'visible') void loadApps() }
+    document.addEventListener('visibilitychange', visible)
     return () => {
       disposed = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', visible)
     }
   }, [])
 
@@ -755,11 +760,16 @@ export default function LiveViewPage() {
     }
     setControls(null)
     setActionBusy({})
-    loadControls()
-    const timer = setInterval(loadControls, 1000)
+    void loadControls()
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void loadControls()
+    }, 1000)
+    const visible = () => { if (document.visibilityState === 'visible') void loadControls() }
+    document.addEventListener('visibilitychange', visible)
     return () => {
       disposed = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', visible)
     }
   }, [appName])
 

@@ -27,7 +27,14 @@ struct GuardState
     machine_presence::State machine;
     int unmatched_frames = 0;    /* 有检测结果却没有一个人命中 person_labels 的连续帧数 */
     float score_override = 0.0f; /* 现场按钮调过的灵敏度；0 表示跟随配置 */
-    bool debug_visible = false;   /* 画面左上角调试信息是否显示 */
+    bool debug_visible = false;    /* 画面左下角调试信息是否显示 */
+    int zones_override = -1;       /* 区域线框按钮覆盖：-1 跟随配置，0 隐藏，1 显示 */
+    bool zones_param_init = false; /* 记录上次配置值，热重载改参数时自动清除按钮覆盖 */
+    bool last_zones_param = false;
+    const void *cached_config_ptr = nullptr;
+    std::string cached_params_json;
+    bool config_cached = false;
+    ppe_guard::Config cached_config;
 };
 
 const cv::Scalar neutral(238, 238, 238);
@@ -38,6 +45,33 @@ void draw_status_line(ChannelContext *ctx, int row, const std::string &text, con
 {
     draw_text(ctx, text.c_str(), {ctx->business_size().width - 114, 23 + 21 * row}, color, 0.43, 1,
               DrawCommand::ALL, true);
+}
+
+void draw_ppe_companion_card(ChannelContext *ctx, int top_y, const cv::Scalar &accent, const std::string &header,
+                             const cv::Scalar &header_color, const std::string &summary,
+                             const cv::Scalar &summary_color, const std::vector<std::string> &details = {})
+{
+    const int card_w = machine_presence::hud_width;
+    const int card_x = std::max(8, ctx->business_size().width - card_w - machine_presence::hud_margin_right);
+    const int card_y = top_y + 8;
+    const int detail_rows = static_cast<int>(details.size());
+    const int card_h = (summary.empty() ? 36 : 62) + (detail_rows > 0 ? 6 + 19 * detail_rows : 0);
+    const bool is_alarm = (accent == machine_presence::red);
+
+    draw_rect(ctx, {card_x, card_y, card_w, card_h}, machine_presence::hud_bg, -1, 0.76);
+    draw_rect(ctx, {card_x, card_y, card_w, card_h}, is_alarm ? machine_presence::red : machine_presence::hud_border,
+              1, is_alarm ? 0.95 : 0.65);
+    draw_rect(ctx, {card_x, card_y, 3, card_h}, accent, -1, 0.95);
+
+    draw_rect(ctx, {card_x + 11, card_y + 13, 5, 9}, accent, -1, 1.0);
+    machine_presence::hud_text(ctx, header, {card_x + 21, card_y + 23}, header_color, 0.39, 1);
+
+    if (!summary.empty())
+        machine_presence::hud_text(ctx, summary, {card_x + 12, card_y + 49}, summary_color, 0.34, 1);
+
+    for (int i = 0; i < detail_rows; ++i)
+        machine_presence::hud_text(ctx, details[static_cast<size_t>(i)], {card_x + 12, card_y + 71 + 19 * i},
+                                   machine_presence::red, 0.34, 1);
 }
 
 void publish_idle(ChannelContext *ctx)
@@ -118,13 +152,31 @@ static void logic_ppe_guard(ChannelContext *ctx)
     GuardState &state = *std::static_pointer_cast<GuardState>(*ctx->state);
 
     const bool machine_enabled = ctx->param_bool("machine_enabled");
-    if (machine_enabled)
-        machine_presence::update(ctx, state.machine);
+    const bool zones_param = ctx->param_bool("show_machine_zones");
+    if (!state.zones_param_init)
+    {
+        state.zones_param_init = true;
+        state.last_zones_param = zones_param;
+    }
+    else if (zones_param != state.last_zones_param)
+    {
+        state.last_zones_param = zones_param;
+        state.zones_override = -1;
+    }
+    const bool show_machine_zones = state.zones_override >= 0 ? (state.zones_override != 0) : zones_param;
+    const bool show_machine_foot_points = ctx->param_bool("show_machine_foot_points");
+    const int machine_hud_bottom =
+        machine_enabled ? machine_presence::update(ctx, state.machine, show_machine_zones, show_machine_foot_points)
+                        : 0;
 
     if (!ctx->infer_enabled)
     {
         publish_idle(ctx);
-        draw_status_line(ctx, 0, "检测已暂停", amber);
+        if (machine_enabled)
+            draw_ppe_companion_card(ctx, machine_hud_bottom, machine_presence::amber, "穿戴监测 · 已暂停",
+                                    machine_presence::amber, "", machine_presence::text_muted);
+        else
+            draw_status_line(ctx, 0, "检测已暂停", amber);
         return;
     }
 
@@ -134,18 +186,34 @@ static void logic_ppe_guard(ChannelContext *ctx)
     {
         /* 区域名写错时不做“整帧兜底”，避免把全画面的人都算进作业区。 */
         publish_idle(ctx);
-        draw_status_line(ctx, 0, "作业区域未找到", amber);
+        if (machine_enabled)
+            draw_ppe_companion_card(ctx, machine_hud_bottom, machine_presence::amber, "穿戴监测 · 区域未找到",
+                                    machine_presence::amber, "", machine_presence::text_muted);
+        else
+            draw_status_line(ctx, 0, "作业区域未找到", amber);
         return;
     }
 
     if (!ctx->inference_valid)
     {
         publish_idle(ctx);
-        draw_status_line(ctx, 0, "等待推理结果", amber);
+        if (machine_enabled)
+            draw_ppe_companion_card(ctx, machine_hud_bottom, machine_presence::amber, "穿戴监测 · 等待推理",
+                                    machine_presence::amber, "", machine_presence::text_muted);
+        else
+            draw_status_line(ctx, 0, "等待推理结果", amber);
         return;
     }
 
-    ppe_guard::Config config = load_config(ctx);
+    if (!ctx->config || !state.config_cached || state.cached_config_ptr != ctx->config ||
+        state.cached_params_json != ctx->config->logic_parameters_json)
+    {
+        state.cached_config = load_config(ctx);
+        state.cached_config_ptr = ctx->config;
+        state.cached_params_json = ctx->config ? ctx->config->logic_parameters_json : std::string();
+        state.config_cached = ctx->config != nullptr;
+    }
+    ppe_guard::Config config = state.cached_config;
     if (state.score_override > 0.0f)
         config.violation_min_score = state.score_override;
 
@@ -155,11 +223,9 @@ static void logic_ppe_guard(ChannelContext *ctx)
     if (roi != ROI_FRAME)
     {
         roi_results.reserve(ctx->results->size());
-        const std::string person_labels = ctx->param_string("person_labels");
-        const std::vector<std::string> person_label_list = ppe_guard::split_labels(person_labels);
         for (const AlgoResult &result : *ctx->results)
         {
-            const bool is_person = ppe_guard::matches_label(result.label, person_label_list);
+            const bool is_person = ppe_guard::matches_label(result.label, config.person_labels);
             if ((is_person || result.is_coco17_pose()) && !roi_contains(ctx, result.box, roi))
                 continue;
             roi_results.push_back(result);
@@ -199,26 +265,68 @@ static void logic_ppe_guard(ChannelContext *ctx)
             ++glove_people;
     }
 
-    if (confirmed_people > 0)
-        draw_status_line(ctx, 0, has_localized_alarm ? "已确认违规" : "违规部位待定位", alarm_red);
-    else if (outcome.candidate_people > 0)
-        draw_status_line(ctx, 0, "疑似违规核验中", amber);
-    else if (std::none_of(config.enabled.begin(), config.enabled.end(), [](bool enabled) { return enabled; }))
-        draw_status_line(ctx, 0, "穿戴检查已关闭", amber);
+    const bool ppe_disabled =
+        std::none_of(config.enabled.begin(), config.enabled.end(), [](bool enabled) { return enabled; });
+    if (machine_enabled)
+    {
+        const cv::Scalar accent = confirmed_people > 0           ? machine_presence::red
+                                  : outcome.candidate_people > 0 ? machine_presence::amber
+                                  : ppe_disabled                 ? machine_presence::amber
+                                                                 : machine_presence::status_green;
+        const std::string header = confirmed_people > 0
+                                       ? (has_localized_alarm ? "穿戴报警 · 已确认违规" : "穿戴报警 · 部位待定位")
+                                   : outcome.candidate_people > 0 ? "穿戴监测 · 疑似核验中"
+                                   : ppe_disabled                 ? "穿戴监测 · 检查已关闭"
+                                   : outcome.people.empty()       ? "穿戴监测 · 未检出人员"
+                                                                  : "穿戴监测 · 正常";
+        const cv::Scalar header_color = confirmed_people > 0           ? machine_presence::red
+                                        : outcome.candidate_people > 0 ? machine_presence::amber
+                                        : ppe_disabled                 ? machine_presence::amber
+                                                                       : machine_presence::text_primary;
+        const std::string summary =
+            confirmed_people > 0
+                ? ("全画面 " + std::to_string(outcome.people.size()) + " 人  |  违规 " +
+                   std::to_string(confirmed_people) + " 人")
+            : outcome.candidate_people > 0
+                ? ("全画面 " + std::to_string(outcome.people.size()) + " 人  |  核验 " +
+                   std::to_string(outcome.candidate_people) + " 人")
+                : ("全画面 " + std::to_string(outcome.people.size()) + " 人  |  违规 0 人");
+        const cv::Scalar summary_color = confirmed_people > 0           ? machine_presence::red
+                                         : outcome.candidate_people > 0 ? machine_presence::amber
+                                                                        : machine_presence::text_muted;
+        std::vector<std::string> details;
+        if (helmet_people > 0)
+            details.push_back("未戴安全帽 " + std::to_string(helmet_people) + " 人");
+        if (workwear_people > 0)
+            details.push_back("工装异常 " + std::to_string(workwear_people) + " 人");
+        if (glove_people > 0)
+            details.push_back("未戴手套 " + std::to_string(glove_people) + " 人");
+        draw_ppe_companion_card(ctx, machine_hud_bottom, accent, header, header_color, summary, summary_color, details);
+    }
     else
-        draw_status_line(ctx, 0, outcome.people.empty() ? "未检出人员" : "监测中 · 暂无报警", neutral);
+    {
+        if (confirmed_people > 0)
+            draw_status_line(ctx, 0, has_localized_alarm ? "已确认违规" : "违规部位待定位", alarm_red);
+        else if (outcome.candidate_people > 0)
+            draw_status_line(ctx, 0, "疑似违规核验中", amber);
+        else if (ppe_disabled)
+            draw_status_line(ctx, 0, "穿戴检查已关闭", amber);
+        else
+            draw_status_line(ctx, 0, outcome.people.empty() ? "未检出人员" : "监测中 · 暂无报警", neutral);
 
-    draw_status_line(ctx, 1, "当前人数 " + std::to_string(outcome.people.size()), neutral);
-    draw_status_line(ctx, 2, "候选人数 " + std::to_string(outcome.candidate_people),
-                     outcome.candidate_people > 0 ? amber : neutral);
-    draw_status_line(ctx, 3, "报警人数 " + std::to_string(confirmed_people), confirmed_people > 0 ? alarm_red : neutral);
-    int row = 4;
-    if (helmet_people > 0)
-        draw_status_line(ctx, row++, "未戴安全帽 " + std::to_string(helmet_people) + "人", alarm_red);
-    if (workwear_people > 0)
-        draw_status_line(ctx, row++, "工装异常 " + std::to_string(workwear_people) + "人", alarm_red);
-    if (glove_people > 0)
-        draw_status_line(ctx, row, "未戴手套 " + std::to_string(glove_people) + "人", alarm_red);
+        draw_status_line(ctx, 1, "当前人数 " + std::to_string(outcome.people.size()), neutral);
+        draw_status_line(ctx, 2, "候选人数 " + std::to_string(outcome.candidate_people),
+                         outcome.candidate_people > 0 ? amber : neutral);
+        draw_status_line(ctx, 3, "报警人数 " + std::to_string(confirmed_people),
+                         confirmed_people > 0 ? alarm_red : neutral);
+        int row = 4;
+        if (helmet_people > 0)
+            draw_status_line(ctx, row++, "未戴安全帽 " + std::to_string(helmet_people) + "人", alarm_red);
+        if (workwear_people > 0)
+            draw_status_line(ctx, row++, "工装异常 " + std::to_string(workwear_people) + "人", alarm_red);
+        if (glove_people > 0)
+            draw_status_line(ctx, row, "未戴手套 " + std::to_string(glove_people) + "人", alarm_red);
+    }
 
     // report_event snapshots this frame's drawing commands at submission.
     for (const ppe_guard::Evaluation &person : outcome.people)
@@ -267,7 +375,7 @@ static void logic_ppe_guard(ChannelContext *ctx)
         ctx->publish_int("tracked_people", static_cast<int64_t>(outcome.people.size()));
         return;
     }
-    const int debug_y = machine_enabled ? 295 : 24;
+    const int debug_y = machine_enabled ? 520 : 24;
     draw_text(ctx, summary, cv::Point(12, debug_y), summary_color, 0.45, 1, DrawCommand::ALL, true);
 
     char counters[192];
@@ -347,6 +455,13 @@ static LogicActionResult logic_ppe_guard_action(ChannelContext *ctx, const Logic
     {
         state.debug_visible = !state.debug_visible;
         return {true, state.debug_visible ? "调试信息已显示" : "调试信息已隐藏"};
+    }
+    if (action->name == "machine_toggle_zones")
+    {
+        const bool current =
+            state.zones_override >= 0 ? (state.zones_override != 0) : ctx->param_bool("show_machine_zones");
+        state.zones_override = current ? 0 : 1;
+        return {true, state.zones_override ? "机台区域线框已显示" : "机台区域线框已隐藏"};
     }
     if (action->name == "ppe_sensitivity_up" || action->name == "ppe_sensitivity_down")
     {

@@ -15,7 +15,6 @@ enum class ConfigType
     INT,
     FLOAT,
     BOOL,
-    STRING_ARRAY,
     JSON
 };
 

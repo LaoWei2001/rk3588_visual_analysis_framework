@@ -46,7 +46,8 @@ extern "C" void *display_worker_thread(void *arg)
     bool repainted_after_failure = false;
     DisplayTask task; // Describes the retained front slot until the next swap.
     std::shared_ptr<LazyVideoFrame> frozen_frame;
-    cv::Mat frozen_image;
+    bool paused_committed = false;
+    bool paused_show_perf = false;
     service_watchdog::Progress watchdog_progress("display", chnId);
 
     while (g_pCtrl && g_pCtrl->isRunning)
@@ -99,25 +100,27 @@ extern "C" void *display_worker_thread(void *arg)
         }
         if (paused && final_frame)
         {
-            if (frozen_frame != final_frame)
+            const bool need_repaint = (frozen_frame != final_frame) || !paused_committed || paused_show_perf != show_perf;
+            frozen_frame = std::move(final_frame);
+            if (need_repaint)
             {
-                frozen_frame = final_frame;
                 const auto *source = frozen_frame->source_frame();
-                frozen_image = source ? source->clone() : cv::Mat{};
-            }
-            if (!frozen_image.empty())
-            {
-                rtsp_streamer_submit_channel_frame(chnId, frozen_image.data, RK_FORMAT_BGR_888, frozen_image.cols,
-                                                   frozen_image.rows, frozen_image.cols, frozen_image.rows);
-                if (app_ctrl_get_enable_disp() || rtsp_streamer_has_active_client())
-                    display_commit_frame(chnId, frozen_image.data, RK_FORMAT_BGR_888, frozen_image.cols,
-                                         frozen_image.rows, frozen_image.cols, frozen_image.rows);
-                g_pCtrl->channels_state[chnId].preview_rate.reset();
+                if (source && !source->empty())
+                {
+                    rtsp_streamer_submit_channel_frame(chnId, source->data, RK_FORMAT_BGR_888, source->cols,
+                                                       source->rows, source->cols, source->rows);
+                    if (app_ctrl_get_enable_disp() || rtsp_streamer_has_active_client())
+                        display_commit_frame(chnId, source->data, RK_FORMAT_BGR_888, source->cols,
+                                             source->rows, source->cols, source->rows);
+                    g_pCtrl->channels_state[chnId].preview_rate.reset();
+                }
+                paused_committed = true;
+                paused_show_perf = show_perf;
             }
             continue;
         }
         frozen_frame.reset();
-        frozen_image.release();
+        paused_committed = false;
         if (!has_frame)
         {
             const bool consumer_active =

@@ -162,8 +162,8 @@ def discover():
     return devices, trips, controls, fingerprint
 
 
-def _snapshot():
-    devices, trips, _, fingerprint = discover()
+def _snapshot(discovered=None):
+    devices, trips, _, fingerprint = discovered if discovered is not None else discover()
     error, profile = None, None
     try:
         profile = load_profile()
@@ -328,12 +328,13 @@ def _save(payload, reset=False):
             or not isinstance(payload.get('revision'), str)):
         raise ValueError('请提交设置和读取时的版本号')
     with mutation_lock():
-        current = _snapshot()
+        discovered = discover()
+        current = _snapshot(discovered)
         if current['error']:
             raise ValueError(current['error'])
         if payload['revision'] != current['revision']:
             raise PolicyConflict('性能参数已变化，请放弃修改后按当前值重新设置')
-        devices, trips, controls, fingerprint = discover()
+        devices, trips, controls, fingerprint = discovered
         old = load_profile()
         matches = old is not None and old['fingerprint'] == fingerprint
         defaults = old['defaults'] if matches else {

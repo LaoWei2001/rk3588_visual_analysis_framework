@@ -1,4 +1,5 @@
 #include "zip_depth.h"
+#include "depth_resize.h"
 #include "vision/inference/npu_execution.h"
 
 #include <algorithm>
@@ -246,13 +247,7 @@ void ZipDepth::init_native_input()
 
 cv::Mat ZipDepth::acquire_output()
 {
-    for (auto &slot : output_pool_)
-        if (slot.u && CV_XADD(&slot.u->refcount, 0) == 1)
-            return slot;
-    cv::Mat output(output_height_, output_width_, CV_32FC1);
-    if (output_pool_.size() < 4)
-        output_pool_.push_back(output);
-    return output;
+    return zip_depth::acquire_depth_output(output_pool_, output_width_, output_height_);
 }
 
 bool ZipDepth::run(std::vector<AlgoResult> &results, ModelPerfStat *perf, float preprocess_ms)

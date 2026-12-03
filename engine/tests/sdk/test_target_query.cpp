@@ -125,6 +125,15 @@ void anchor_and_boundary()
     q.anchor = TargetAnchor::BottomCenter;
     result = f.ctx.query_targets(q);
     assert(result.count == 1 && result.best == &f.results[1]);
+    assert(roi_contains(&f.ctx, f.results[0].box, 0, TargetAnchor::BottomCenter) == 0);
+    assert(roi_contains(&f.ctx, f.results[1].box, 0, TargetAnchor::BottomCenter) == 1);
+    std::vector<const AlgoResult *> matches{&f.results[0]};
+    result = f.ctx.query_targets(q, matches);
+    assert(result.valid() && matches.size() == 1 && matches[0] == &f.results[1]);
+    assert(business_coordinates::to_source_point({320, 320}, 1280, 720) == cv::Point(640, 360));
+    assert(business_coordinates::to_business_point({640, 360}, 1280, 720) == cv::Point(320, 320));
+    assert(business_coordinates::to_source_rect({160, 160, 320, 320}, 1280, 720) == cv::Rect(320, 180, 640, 360));
+    assert(business_coordinates::to_business_rect({320, 180, 640, 360}, 1280, 720) == cv::Rect(160, 160, 320, 320));
     q.anchor = TargetAnchor::Center;
     f.results = {detection("person", .9f, {-10, 0, 20, 20}), detection("person", .8f, {20, 90, 21, 21})};
     result = f.ctx.query_targets(q);

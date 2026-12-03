@@ -49,19 +49,6 @@ bool ConfigRegistry::parse_field(cJSON *obj, const ConfigField &field, void *bas
         else if (cJSON_IsNumber(item))
             *(bool *)ptr = (item->valueint != 0);
         break;
-    case ConfigType::STRING_ARRAY:
-        if (cJSON_IsArray(item))
-        {
-            auto &vec = *(std::vector<std::string> *)ptr;
-            vec.clear();
-            cJSON *elem = nullptr;
-            cJSON_ArrayForEach(elem, item)
-            {
-                if (cJSON_IsString(elem) && elem->valuestring)
-                    vec.push_back(elem->valuestring);
-            }
-        }
-        break;
     case ConfigType::JSON:
         if (cJSON_IsObject(item) || cJSON_IsArray(item))
         {
@@ -139,10 +126,6 @@ bool ConfigRegistry::sync_fields(void *dst, const void *src, bool is_global) con
             break;
         case ConfigType::BOOL:
             *reinterpret_cast<bool *>(dst_ptr) = *reinterpret_cast<const bool *>(src_ptr);
-            break;
-        case ConfigType::STRING_ARRAY:
-            *reinterpret_cast<std::vector<std::string> *>(dst_ptr) =
-                *reinterpret_cast<const std::vector<std::string> *>(src_ptr);
             break;
         case ConfigType::JSON:
             *reinterpret_cast<std::string *>(dst_ptr) = *reinterpret_cast<const std::string *>(src_ptr);

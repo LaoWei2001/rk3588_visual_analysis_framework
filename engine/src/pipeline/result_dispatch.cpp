@@ -93,6 +93,7 @@ try
 
         /* 串行化同通道的 process_channel_results 调用
          * （与 traditional logic worker 在推理开关切换期间互斥）*/
+        const size_t result_count = current_results.size();
         const uint64_t process_begin_ms = steady_now_ms();
         {
             PthreadLock process_lock(g_process_mtx[chnId]);
@@ -114,7 +115,7 @@ try
                       "age_ms=%lld dispatch_ms=%llu results=%zu\n",
                       chnId, (long long)result_frame_id, (long long)input_seq_now,
                       (long long)(input_seq_now - result_frame_id), (long long)age_ms,
-                      (unsigned long long)(dbg_now - process_begin_ms), current_results.size());
+                      (unsigned long long)(dbg_now - process_begin_ms), result_count);
         }
     }
 

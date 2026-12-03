@@ -36,18 +36,18 @@ cv::Mat scene(const std::vector<AlgoResult> &people, double time)
     auto text = [&](const std::string &s, cv::Point pt, int pixels) {
         assert(draw_text_unicode(img, s, screen(pt), pixels, {210, 214, 215}, -1));
     };
-    text("850T   /   轨迹模拟", {443, 42}, 23);
+    text("850T   /   轨迹模拟", {32, 42}, 23);
     text("楼梯", {106, 435}, 17);
     text("护栏平台", {264, 435}, 17);
     text("机台入口带", {438, 435}, 17);
     text("护栏外地面行人", {32, 575}, 18);
-    const char *stage = time < 1.8    ? "人员走向楼梯"
-                        : time < 6.2  ? "经楼梯入场，在场加一"
-                        : time < 7    ? "走入机台入口带，保存关键抓拍"
-                        : time < 10.9 ? "人员消失，在场保持"
-                        : time < 14   ? "滞留超时，关联进机抓拍"
-                        : time < 17.7 ? "人员换号返回，计时解除"
-                                      : "经楼梯离开，在场减一";
+    const char *stage = time < 1.8    ? "人员走向楼梯（护栏外行人已忽略）"
+                        : time < 6.2  ? "经楼梯入场：平台人数 0->1，可见 0->1"
+                        : time < 7.0  ? "进入机台盲区入口，保存关键抓拍"
+                        : time < 11.9 ? "进入机内消失：可见 1->0，平台人数保持 1（计时中）"
+                        : time < 15.0 ? "呆满 5 秒触发滞留超时报警，关联进机抓拍"
+                        : time < 18.8 ? "人员换号返回：可见 0->1，报警与计时解除"
+                                      : "经楼梯离开：平台人数 1->0，可见 1->0";
     text(stage, {32, 622}, 22);
     for (const auto &r : people)
     {
@@ -139,24 +139,24 @@ int main(int argc, char **argv)
     verify_doorway_id_change(600, -1);
     vision::LogicSessionOptions opts;
     opts.channel.logic = "logic_ppe_guard";
-    opts.channel.logic_parameters_json = R"({"machine_enabled":true,"missing_ms":500,"timeout_sec":4})";
+    opts.channel.logic_parameters_json = R"({"machine_enabled":true,"show_machine_zones":true,"missing_ms":500,"timeout_sec":5})";
     vision::LogicSession session(opts);
     cv::VideoWriter video(out + "/replay.avi", cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 10, size);
     if (!video.isOpened())
         return 3;
     int entries = 0, alarms = 0;
     std::string evidence;
-    for (int i = 0; i < 202; ++i)
+    for (int i = 0; i < 220; ++i)
     {
         const double t = i / 10.0;
         std::vector<AlgoResult> people{person(77, 120 + i, 510)}; // Ground pedestrian, throughout the sequence.
-        if (i < 70 || i >= 140)
+        if (i < 70 || i >= 150)
         {
             int x = i < 50    ? 90 + 5 * i
                     : i < 67  ? 340 + (i - 50) * 8
                     : i < 70  ? 476
-                    : i < 150 ? 470 - (i - 140) * 5
-                              : std::max(95, 420 - (i - 150) * 9);
+                    : i < 160 ? 470 - (i - 150) * 5
+                              : std::max(95, 420 - (i - 160) * 9);
             people.push_back(person(i < 70 ? 4 : 19, x, 340));
         }
         cv::Mat raw = scene(people, t);
@@ -169,15 +169,15 @@ int main(int argc, char **argv)
         session.run(frame);
         const int n = read(session, "present_count"), vis = read(session, "visible_count");
         const int hidden = read(session, "hidden_count"), alarm = read(session, "alarm_count");
-        if (i == 10 || i == 193)
+        if (i == 10 || i == 205)
             assert(n == 0 && vis == 0 && hidden == 0 && alarm == 0);
         if (i == 45)
             assert(n == 1 && vis == 1 && hidden == 0);
-        if (i == 85)
+        if (i == 95)
             assert(n == 1 && vis == 0 && hidden == 1 && alarm == 0);
-        if (i == 115)
+        if (i == 125)
             assert(n == 1 && vis == 0 && hidden == 1 && alarm == 1);
-        if (i == 145)
+        if (i == 155)
             assert(n == 1 && vis == 1 && hidden == 0 && alarm == 0);
         for (const auto &e : session.events())
         {
@@ -223,7 +223,7 @@ int main(int argc, char **argv)
         ms += 100;
     }
     assert(read(pair, "present_count") == 2);
-    for (int j = 0; j < 45; ++j)
+    for (int j = 0; j < 55; ++j)
     {
         tick(ms, {});
         ms += 100;
@@ -248,7 +248,7 @@ int main(int argc, char **argv)
     assert(read(pair, "visible_count") == 3 && read(pair, "present_count") == 3 && read(pair, "hidden_count") == 0);
     // One anonymous observation at the door can keep only one visit visible.
     tick(ms + 2600, {person(31, 450, 330), person(32, 450, 351)});
-    for (int dt = 2700; dt <= 6800; dt += 100)
+    for (int dt = 2700; dt <= 7800; dt += 100)
         tick(ms + dt, {person(-1, 450, 332), person(20, 210, 330)});
     assert(read(pair, "visible_count") == 2 && read(pair, "hidden_count") == 1 && read(pair, "alarm_count") == 1);
     // Start a fresh empty-platform session, lose a person away from the doorway, and drop inference.
@@ -290,6 +290,32 @@ int main(int argc, char **argv)
             assert(ppe_events == 1);
     }
     assert(ppe_events == 2);
+    // Verify polygon parameters work with empty roi_zones (zero engine yellow ROI lines).
+    {
+        vision::LogicSessionOptions poly_opts;
+        poly_opts.channel.logic = "logic_ppe_guard";
+        poly_opts.channel.logic_parameters_json =
+            R"({"machine_enabled":true,"missing_ms":500,"timeout_sec":2,)"
+            R"("platform_polygon":"180,400;180,275;540,275;540,400",)"
+            R"("blind_polygon":"435,275;540,275;540,400;435,400"})";
+        vision::LogicSession poly_sess(poly_opts);
+        const std::vector<RoiZone> empty_rois;
+        auto run_step = [&](int t_ms, std::vector<AlgoResult> people) {
+            vision::LogicFrame f;
+            f.results = &people;
+            f.rois = &empty_rois;
+            f.video_time_ms = t_ms;
+            poly_sess.run(f);
+        };
+        run_step(0, {person(1, 150, 340)});
+        run_step(100, {person(1, 210, 340)});
+        run_step(200, {person(1, 450, 340)});
+        assert(read(poly_sess, "present_count") == 1);
+        for (int t = 300; t <= 2300; t += 100)
+            run_step(t, {});
+        assert(read(poly_sess, "present_count") == 1 && read(poly_sess, "hidden_count") == 1 &&
+               read(poly_sess, "alarm_count") == 1);
+    }
     std::cout << "Verified entrance, ground rejection, blind hold, correlated evidence, single timeout, new ID return "
                  "and exit.\n";
 }

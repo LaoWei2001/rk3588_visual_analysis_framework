@@ -359,68 +359,64 @@ def validate_output_publications(
                 )
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=None)
+def _module_code_entries(module_dir: Path) -> Tuple[Tuple[Path, str, bool], ...]:
+    entries = []
+    for path in sorted(module_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        if suffix not in CPP_CODE_SUFFIXES:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ManifestError(f"{path}: cannot read source: {exc}") from exc
+        entries.append((path, text, suffix in CPP_SOURCE_SUFFIXES))
+    return tuple(entries)
+
+
 def module_cpp_source_files(module_dir: Path) -> List[Path]:
-    return sorted(
-        path
-        for path in module_dir.rglob("*")
-        if path.is_file() and path.suffix.lower() in CPP_SOURCE_SUFFIXES
-    )
+    return [path for path, _text, is_source in _module_code_entries(module_dir) if is_source]
 
 
 def registered_logic_names(module_dir: Path) -> List[str]:
     names: List[str] = []
-    for source in module_cpp_source_files(module_dir):
-        try:
-            names.extend(REGISTER_LOGIC_RE.findall(source.read_text(encoding="utf-8")))
-        except OSError as exc:
-            raise ManifestError(f"{source}: cannot read source: {exc}") from exc
+    for _source, text, is_source in _module_code_entries(module_dir):
+        if is_source:
+            names.extend(REGISTER_LOGIC_RE.findall(text))
     return names
 
 
 def registered_action_logic_names(module_dir: Path) -> List[str]:
     names: List[str] = []
-    for source in module_cpp_source_files(module_dir):
-        try:
-            names.extend(
-                REGISTER_LOGIC_ACTION_RE.findall(source.read_text(encoding="utf-8"))
-            )
-        except OSError as exc:
-            raise ManifestError(f"{source}: cannot read source: {exc}") from exc
+    for _source, text, is_source in _module_code_entries(module_dir):
+        if is_source:
+            names.extend(REGISTER_LOGIC_ACTION_RE.findall(text))
     return names
 
 
 def registered_global_logic_names(module_dir: Path) -> List[str]:
     names: List[str] = []
-    for source in module_cpp_source_files(module_dir):
-        try:
-            names.extend(
-                REGISTER_GLOBAL_LOGIC_RE.findall(source.read_text(encoding="utf-8"))
-            )
-        except OSError as exc:
-            raise ManifestError(f"{source}: cannot read source: {exc}") from exc
+    for _source, text, is_source in _module_code_entries(module_dir):
+        if is_source:
+            names.extend(REGISTER_GLOBAL_LOGIC_RE.findall(text))
     return names
 
 
 def registered_global_action_logic_names(module_dir: Path) -> List[str]:
     names: List[str] = []
-    for source in module_cpp_source_files(module_dir):
-        try:
-            names.extend(
-                REGISTER_GLOBAL_LOGIC_ACTION_RE.findall(
-                    source.read_text(encoding="utf-8")
-                )
-            )
-        except OSError as exc:
-            raise ManifestError(f"{source}: cannot read source: {exc}") from exc
+    for _source, text, is_source in _module_code_entries(module_dir):
+        if is_source:
+            names.extend(REGISTER_GLOBAL_LOGIC_ACTION_RE.findall(text))
     return names
 
 
 def module_cpp_code_files(module_dir: Path) -> List[Path]:
-    return sorted(
-        path
-        for path in module_dir.rglob("*")
-        if path.is_file() and path.suffix.lower() in CPP_CODE_SUFFIXES
-    )
+    return [path for path, _text, _is_source in _module_code_entries(module_dir)]
 
 
 def validate_parameter_accesses(
@@ -434,11 +430,7 @@ def validate_parameter_accesses(
         "json": {"array", "object"},
     }
     properties = parameter_schema.get("properties", {})
-    for source in module_cpp_code_files(module_dir):
-        try:
-            text = source.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise ManifestError(f"{source}: cannot read source: {exc}") from exc
+    for source, text, _is_source in _module_code_entries(module_dir):
         for accessor, key in PARAM_ACCESS_RE.findall(text):
             spec = properties.get(key)
             if not isinstance(spec, dict):
@@ -471,11 +463,8 @@ def validate_report_fields(
                 )
 
     used = set()
-    for source in module_cpp_code_files(module_dir):
-        try:
-            used.update(EVENT_FIELD_LITERAL_RE.findall(source.read_text(encoding="utf-8")))
-        except OSError as exc:
-            raise ManifestError(f"{source}: cannot read source: {exc}") from exc
+    for _source, text, _is_source in _module_code_entries(module_dir):
+        used.update(EVENT_FIELD_LITERAL_RE.findall(text))
     undeclared = sorted(used - declared)
     unassigned = sorted(declared - used)
     if undeclared:

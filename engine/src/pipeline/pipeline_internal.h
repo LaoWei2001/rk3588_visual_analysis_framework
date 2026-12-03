@@ -288,9 +288,12 @@ void feed_stats_reset(int chnId);
 
 /*======================== 通道结果处理 (实现在 channel_pipeline.cpp) ========================*/
 
-std::vector<AlgoResult> process_channel_results(int chnId, const ChannelRawFrame &raw_frame,
-                                                std::vector<AlgoResult> *new_results = nullptr,
-                                                int64_t result_frame_id = 0);
+void process_channel_results(int chnId, const ChannelRawFrame &raw_frame,
+                             std::vector<AlgoResult> *new_results = nullptr, int64_t result_frame_id = 0);
+
+/** 调用方须已持 g_process_mtx[chnId] 与 g_pCtrl->chn_mtx[chnId]；清空通道逻辑/发布状态。 */
+void reset_channel_publication_state(ChannelState &state, const std::shared_ptr<const AppRuntimeSnapshot> &runtime,
+                                     const ChannelConfig *channel_config, uint64_t ts_ms);
 
 /*======================== 跟踪器生命周期 (实现在 channel_pipeline.cpp) ========================*/
 

@@ -23,21 +23,38 @@ class LogicActionRequest(BaseModel):
     payload: Dict[str, Any] = Field(default_factory=dict)
 
 
+_LOGICS_CACHE: Dict[str, tuple[int, int, Dict[str, Any]]] = {}
+
+
 def _app_dir(name: str) -> Path:
     return application_directory(APPS_ROOT, name)
 
 
-def _load_json(path: Path, default: Any) -> Any:
+def _load_logics_catalog(app_dir: Path) -> Dict[str, Any]:
+    path = app_dir / "logics.json"
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        st = path.stat()
+    except OSError:
+        return {}
+    key = str(path)
+    cached = _LOGICS_CACHE.get(key)
+    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return default
+        return {}
+    if isinstance(data, dict):
+        _LOGICS_CACHE[key] = (st.st_mtime_ns, st.st_size, data)
+        return data
+    return {}
 
 
-def _logic_defs(app_dir: Path, catalog_key: str) -> Dict[str, Dict[str, Any]]:
-    data = _load_json(app_dir / "logics.json", {})
+def _logic_defs(data: Dict[str, Any], catalog_key: str) -> Dict[str, Dict[str, Any]]:
     items = data.get(catalog_key, [])
     out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(items, list):
+        return out
     for item in items:
         if isinstance(item, dict) and isinstance(item.get("name"), str):
             out[item["name"]] = item
@@ -61,13 +78,12 @@ def _configured_channels(channels: Any) -> List[tuple[int, Dict[str, Any]]]:
     return enabled
 
 
-@router.get("/apps/{name}/logic-actions")
-async def get_logic_actions(name: str):
-    app_dir = _app_dir(name)
-    config = await run_in_threadpool(read_runtime_config, app_dir)
+def _build_logic_actions(app_dir: Path) -> Dict[str, Any]:
+    config = read_runtime_config(app_dir)
     channels = config.get("channels", []) if isinstance(config, dict) else []
-    channel_logic_defs = _logic_defs(app_dir, "channel_logics")
-    global_logic_defs = _logic_defs(app_dir, "global_logics")
+    catalog = _load_logics_catalog(app_dir)
+    channel_logic_defs = _logic_defs(catalog, "channel_logics")
+    global_logic_defs = _logic_defs(catalog, "global_logics")
 
     out_channels = []
     for channel_id, ch in _configured_channels(channels):
@@ -121,6 +137,11 @@ async def get_logic_actions(name: str):
         "channels": out_channels,
         "globals": out_globals,
     }
+
+
+@router.get("/apps/{name}/logic-actions")
+async def get_logic_actions(name: str):
+    return await run_in_threadpool(_build_logic_actions, _app_dir(name))
 
 
 @router.post("/apps/{name}/channels/{channel_id}/actions/{action}")

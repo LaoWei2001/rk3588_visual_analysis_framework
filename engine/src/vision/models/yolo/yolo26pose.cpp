@@ -1,4 +1,6 @@
 #include "yolo26pose.h"
+#include "rknn_query_utils.h"
+#include "rknn_zero_copy_input.h"
 #include "vision/inference/npu_execution.h"
 
 #include "yolo_utils.h"
@@ -82,16 +84,7 @@ Yolo26Pose::~Yolo26Pose()
 
 void Yolo26Pose::initialize(const std::string &model_path, int core_mask)
 {
-    const int ret = rknn_init(&context_, const_cast<char *>(model_path.c_str()), 0, 0, nullptr);
-    if (ret < 0)
-        throw std::runtime_error("Yolo26Pose rknn_init failed(" + std::to_string(ret) + "): " + model_path);
-
-    const int core_ret = rknn_set_core_mask(context_, static_cast<rknn_core_mask>(core_mask));
-    npu_core_mask_ = core_ret < 0 ? 0 : core_mask;
-    if (core_ret < 0)
-        printf("[Yolo26Pose] warning: set core mask failed(%d), using runtime default\n", core_ret);
-    else
-        printf("[Yolo26Pose] use core mask 0x%x\n", core_mask);
+    model_io::init_rknn_context(model_path, core_mask, "Yolo26Pose", context_, npu_core_mask_);
 }
 
 void Yolo26Pose::query_model()
@@ -209,65 +202,29 @@ void Yolo26Pose::load_label(const std::string &label_path)
 
 bool Yolo26Pose::initialize_zero_copy_input()
 {
-    zero_copy_enabled_ = false;
-    const uint32_t rgb_bytes = static_cast<uint32_t>(model_width_ * model_height_ * model_channels_);
-    const uint32_t allocation = std::max(rgb_bytes, input_attr_.size_with_stride);
-    input_mem_ = rknn_create_mem(context_, allocation);
-    if (!input_mem_ || !input_mem_->virt_addr)
-    {
-        input_mem_ = nullptr;
-        printf("[Yolo26Pose] zero-copy disabled: rknn_create_mem failed\n");
-        return false;
-    }
-
-    input_io_attr_ = input_attr_;
-    input_io_attr_.index = 0;
-    input_io_attr_.type = RKNN_TENSOR_UINT8;
-    input_io_attr_.fmt = RKNN_TENSOR_NHWC;
-    input_io_attr_.pass_through = 0;
-    input_io_attr_.h_stride = 0;
-    const int ret = rknn_set_io_mem(context_, input_mem_, &input_io_attr_);
-    if (ret < 0)
-    {
-        printf("[Yolo26Pose] zero-copy disabled: rknn_set_io_mem failed(%d)\n", ret);
-        rknn_destroy_mem(context_, input_mem_);
-        input_mem_ = nullptr;
-        return false;
-    }
-
-    im_handle_param_t destination{};
-    destination.width = static_cast<uint32_t>(model_width_);
-    destination.height = static_cast<uint32_t>(model_height_);
-    destination.format = RK_FORMAT_RGB_888;
-    input_rga_handle_ = static_cast<int>(importbuffer_fd(input_mem_->fd, &destination));
-    if (input_rga_handle_ == 0)
-        printf("[Yolo26Pose] warning: cannot cache RGA destination handle\n");
-    else
-        printf("[Yolo26Pose] zero-copy input enabled, fd=%d, RGA handle=%d\n", input_mem_->fd, input_rga_handle_);
-    zero_copy_enabled_ = true;
-    return true;
+    zero_copy_enabled_ = model_io::init_zero_copy_rgb_input(
+        context_, input_attr_, model_width_, model_height_, "Yolo26Pose", input_mem_, input_rga_handle_);
+    return zero_copy_enabled_;
 }
 
 cv::Mat &Yolo26Pose::preprocess(const cv::Mat &image, Letterbox &letterbox)
 {
-    const float scale =
-        std::min(static_cast<float>(model_width_) / image.cols, static_cast<float>(model_height_) / image.rows);
-    const int resized_width = std::max(1, static_cast<int>(std::round(image.cols * scale)));
-    const int resized_height = std::max(1, static_cast<int>(std::round(image.rows * scale)));
-    letterbox.scale = scale;
-    letterbox.pad_x = (model_width_ - resized_width) / 2;
-    letterbox.pad_y = (model_height_ - resized_height) / 2;
-
-    cv::resize(image, resized_, cv::Size(resized_width, resized_height), 0, 0, cv::INTER_LINEAR);
-    rgb_input_.create(model_height_, model_width_, CV_8UC3);
-    rgb_input_.setTo(cv::Scalar(114, 114, 114));
-    resized_.copyTo(rgb_input_(cv::Rect(letterbox.pad_x, letterbox.pad_y, resized_width, resized_height)));
-    cv::cvtColor(rgb_input_, rgb_input_, cv::COLOR_BGR2RGB);
+    LetterBoxInfo lb;
+    letterbox_bgr_to_rgb(image, model_width_, model_height_, cv::Scalar(114, 114, 114), true, lb, rgb_input_,
+                         &resized_);
+    letterbox.scale = lb.ratio;
+    letterbox.pad_x = lb.dw;
+    letterbox.pad_y = lb.dh;
     return rgb_input_;
 }
 
 float Yolo26Pose::half_to_float(uint16_t value)
 {
+#if defined(__aarch64__) || defined(__ARM_FEATURE_FP16_SCALAR_ARITHMETIC)
+    __fp16 h;
+    std::memcpy(&h, &value, sizeof(h));
+    return static_cast<float>(h);
+#else
     const uint32_t sign = static_cast<uint32_t>(value & 0x8000U) << 16;
     uint32_t exponent = (value >> 10) & 0x1fU;
     uint32_t mantissa = value & 0x03ffU;
@@ -295,6 +252,7 @@ float Yolo26Pose::half_to_float(uint16_t value)
     float result = 0.0f;
     std::memcpy(&result, &bits, sizeof(result));
     return result;
+#endif
 }
 
 float Yolo26Pose::output_value(const void *output, int candidate, int feature) const

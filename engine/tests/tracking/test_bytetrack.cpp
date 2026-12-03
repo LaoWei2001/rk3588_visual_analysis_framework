@@ -170,13 +170,29 @@ bool reset_restarts_channel_local_ids()
     return true;
 }
 
+bool preserves_depth_payloads_during_tracking()
+{
+    ByteTracker tracker(0.3f, 0.2f, 0.1f, 10, 1, 0.5f);
+    AlgoResult depth;
+    depth.model_id = "depth";
+    depth.model_type = "yolo26_depth";
+    depth.depth_map = cv::Mat::ones(4, 4, CV_32FC1);
+    std::vector<AlgoResult> frame{detection(0.9f), depth, detection(0.15f, 120)};
+    tracker.update(frame);
+    CHECK(frame.size() == 2);
+    CHECK(frame[0].track_id == 1);
+    CHECK(frame[1].is_depth() && frame[1].track_id == -1);
+    return true;
+}
+
 } // namespace
 
 int main()
 {
     if (!low_score_detection_keeps_confirmed_track() || !low_score_detection_never_starts_track() ||
         !model_thresholds_and_classes_are_isolated() || !confirmed_tracks_obey_each_model_threshold() ||
-        !threshold_updates_apply_to_confirmed_tracks() || !reset_restarts_channel_local_ids())
+        !threshold_updates_apply_to_confirmed_tracks() || !reset_restarts_channel_local_ids() ||
+        !preserves_depth_payloads_during_tracking())
         return 1;
     std::cout << "bytetrack regression tests passed\n";
     return 0;

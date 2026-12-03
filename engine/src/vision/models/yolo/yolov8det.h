@@ -104,7 +104,6 @@ class YoloV8Det : public ModelBase
 
     /* ---- 零拷贝输入相关 ---- */
     rknn_tensor_attr in_attr_{};        // 模型查询到的输入属性
-    rknn_tensor_attr in_io_attr_{};     // set_io_mem 用的属性 (UINT8 / NHWC)
     rknn_tensor_mem *in_mem_ = nullptr; // RKNN 分配的输入缓冲, fd 暴露给 RGA
     uint32_t in_copy_size_ = 0;
     bool zero_copy_input_enabled_ = false;

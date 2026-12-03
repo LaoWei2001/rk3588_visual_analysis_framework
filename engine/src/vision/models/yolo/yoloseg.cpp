@@ -1,6 +1,7 @@
 #include "yoloseg.h"
 #include "detection_order.h"
 #include "rknn_query_utils.h"
+#include "rknn_zero_copy_input.h"
 #include "vision/inference/npu_execution.h"
 #include <algorithm>
 #include <chrono>
@@ -111,37 +112,12 @@ YoloSeg::~YoloSeg()
 
 void YoloSeg::load_labels(const std::string &path)
 {
-    std::ifstream file(path);
-    if (!file.is_open())
-        throw std::runtime_error("cannot open labels: " + path);
-    std::string line;
-    while (std::getline(file, line))
-    {
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (!line.empty())
-            labels_.push_back(line);
-    }
-    file.close();
+    load_label_file(path, labels_, true);
 }
 
 void YoloSeg::init_rknn(const std::string &model_path, int core_mask)
 {
-    int ret = rknn_init(&ctx_, (void *)model_path.c_str(), 0, 0, NULL);
-    if (ret < 0)
-    {
-        throw std::runtime_error("RKNN init failed");
-    }
-    ret = rknn_set_core_mask(ctx_, (rknn_core_mask)core_mask);
-    npu_core_mask_ = ret < 0 ? 0 : core_mask;
-    if (ret < 0)
-    {
-        printf("[YoloSeg] warn: set core mask failed, fallback single core\n");
-    }
-    else
-    {
-        printf("[YoloSeg] use core mask 0x%x\n", core_mask);
-    }
+    model_io::init_rknn_context(model_path, core_mask, "YoloSeg", ctx_, npu_core_mask_);
 }
 
 void YoloSeg::query_model_info()
@@ -216,86 +192,16 @@ void YoloSeg::query_model_info()
 
 bool YoloSeg::init_zero_copy_input()
 {
-    zero_copy_input_enabled_ = false;
-    in_copy_size_ = static_cast<uint32_t>(model_w_ * model_h_ * 3);
-
-    uint32_t alloc_size = in_copy_size_;
-    if (in_attr_.size_with_stride > alloc_size)
-    {
-        alloc_size = in_attr_.size_with_stride;
-    }
-
-    in_mem_ = rknn_create_mem(ctx_, alloc_size);
-    if (!in_mem_ || !in_mem_->virt_addr)
-    {
-        if (in_mem_)
-            rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        printf("[YoloSeg] zero-copy input disabled: rknn_create_mem failed\n");
-        return false;
-    }
-
-    in_io_attr_ = in_attr_;
-    in_io_attr_.index = 0;
-    in_io_attr_.type = RKNN_TENSOR_UINT8;
-    in_io_attr_.fmt = RKNN_TENSOR_NHWC;
-    in_io_attr_.pass_through = 0;
-    in_io_attr_.h_stride = 0;
-
-    int ret = rknn_set_io_mem(ctx_, in_mem_, &in_io_attr_);
-    if (ret < 0)
-    {
-        printf("[YoloSeg] zero-copy input disabled: rknn_set_io_mem failed(%d)\n", ret);
-        rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        return false;
-    }
-
-    zero_copy_input_enabled_ = true;
-    printf("[YoloSeg] zero-copy input enabled, mem=%u bytes\n", alloc_size);
-
-    im_handle_param_t rga_dst_param{};
-    rga_dst_param.width = static_cast<uint32_t>(model_w_);
-    rga_dst_param.height = static_cast<uint32_t>(model_h_);
-    rga_dst_param.format = RK_FORMAT_RGB_888;
-    input_rga_handle_ = static_cast<int>(importbuffer_fd(in_mem_->fd, &rga_dst_param));
-    if (input_rga_handle_ == 0)
-        printf("[YoloSeg] Warning: RGA dst handle cache failed, will import per-frame\n");
-    else
-        printf("[YoloSeg] RGA dst handle cached (handle=%d)\n", input_rga_handle_);
-
-    return true;
+    zero_copy_input_enabled_ = model_io::init_zero_copy_rgb_input(
+        ctx_, in_attr_, model_w_, model_h_, "YoloSeg", in_mem_, input_rga_handle_, &in_copy_size_);
+    return zero_copy_input_enabled_;
 }
 
 cv::Mat YoloSeg::preprocess(cv::Mat &img, LetterBoxInfo &lb)
 {
-    if (img.cols == model_w_ && img.rows == model_h_)
-    {
-        lb.ratio = 1.0f;
-        lb.dw = 0;
-        lb.dh = 0;
-        cv::Mat rgb;
-        cv::cvtColor(img, rgb, cv::COLOR_BGR2RGB);
-        return rgb;
-    }
-
-    float r = std::min((float)model_w_ / img.cols, (float)model_h_ / img.rows);
-    int nw = (int)(img.cols * r), nh = (int)(img.rows * r);
-    lb.ratio = r;
-    lb.dw = (model_w_ - nw) / 2;
-    lb.dh = (model_h_ - nh) / 2;
-
-    cv::Mat resized;
-    cv::resize(img, resized, cv::Size(nw, nh));
-    cv::Mat canvas = cv::Mat::zeros(model_h_, model_w_, CV_8UC3);
-    resized.copyTo(canvas(cv::Rect(lb.dw, lb.dh, nw, nh)));
-    cv::cvtColor(canvas, canvas, cv::COLOR_BGR2RGB);
-
-    // In standalone, they pad both sides symmetrically
-    // The previous implementation gives all padding to bottom/right
-    // Let's stick with the math provided here matching YOLO implementation, but ensure decoding matches.
-
-    return canvas;
+    cv::Mat rgb;
+    letterbox_bgr_to_rgb(img, model_w_, model_h_, cv::Scalar(0, 0, 0), false, lb, rgb);
+    return rgb;
 }
 
 int YoloSeg::process_i8(rknn_output *all_input, int input_id, const int *anchor, int grid_h, int grid_w,
@@ -663,30 +569,23 @@ int YoloSeg::post_process(rknn_output *outputs, LetterBoxInfo &lb, int ori_in_wi
     // We only take the part of all_mask_in_one that maps to the original image
     int cropped_width = model_w_ - lb.dw * 2;
     int cropped_height = model_h_ - lb.dh * 2;
-    // ensure within bounds
-    if (cropped_width <= 0 || cropped_height <= 0)
+    if (cropped_width > 0 && cropped_height > 0 && !filtered_results.empty())
     {
-        for (auto &r : filtered_results)
-            results.push_back(r);
-        return validCount;
+        if (lb.dw == 0 && lb.dh == 0 && cropped_width == ori_in_width && cropped_height == ori_in_height)
+        {
+            filtered_results[0].boxMask = std::move(all_mask_in_one);
+        }
+        else
+        {
+            cv::Mat final_mask_out;
+            cv::resize(all_mask_in_one(cv::Rect(lb.dw, lb.dh, cropped_width, cropped_height)), final_mask_out,
+                       cv::Size(ori_in_width, ori_in_height), 0, 0, cv::INTER_NEAREST);
+            filtered_results[0].boxMask = std::move(final_mask_out);
+        }
     }
 
-    cv::Mat cropped_seg = all_mask_in_one(cv::Rect(lb.dw, lb.dh, cropped_width, cropped_height)).clone();
-    cv::Mat final_mask_out;
-    cv::resize(cropped_seg, final_mask_out, cv::Size(ori_in_width, ori_in_height), 0, 0,
-               cv::INTER_NEAREST); // use NEAREST to preserve class ids
-
-    // Attach mask to the first result to avoid passing big arrays across structures separately
-    // The mask covers the full original image dimensions.
-    if (!filtered_results.empty())
-    {
-        filtered_results[0].boxMask = final_mask_out;
-    }
-
-    for (auto &r : filtered_results)
-    {
-        results.push_back(r);
-    }
+    results.reserve(results.size() + filtered_results.size());
+    std::move(filtered_results.begin(), filtered_results.end(), std::back_inserter(results));
     return validCount;
 }
 

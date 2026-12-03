@@ -103,8 +103,11 @@ void render_channel_view(cv::Mat &bgr, int chn_id, uint64_t frame_timestamp_ms, 
     const ChannelConfig *channel = app_ctrl_runtime_channel_config(runtime, chn_id);
     if (!rois || !channel)
         return;
+    std::shared_ptr<const ChannelPublicationMedia> media;
     std::vector<AlgoResult> results;
     std::vector<DrawCommand> commands;
+    const std::vector<AlgoResult> *results_ptr = &results;
+    const std::vector<DrawCommand> *commands_ptr = &commands;
     cv::Mat logic_frame;
     float disp_fps = 0.0f;
     float network_rtt_ms = -1.0f;
@@ -118,9 +121,26 @@ void render_channel_view(cv::Mat &bgr, int chn_id, uint64_t frame_timestamp_ms, 
                         config_utils::is_channel_infer_enabled(*channel);
     if (!failed)
     {
-        results = state.last_results;
-        commands = state.draw_cmds;
-        state.append_global_draw_commands(&commands);
+        media = state.published_media;
+        if (media)
+        {
+            results_ptr = &media->results;
+            if (state.global_draw_cmds_by_owner.empty())
+            {
+                commands_ptr = &media->commands;
+            }
+            else
+            {
+                commands = media->commands;
+                state.append_global_draw_commands(&commands);
+            }
+        }
+        else
+        {
+            results = state.last_results;
+            commands = state.draw_cmds;
+            state.append_global_draw_commands(&commands);
+        }
         logic_frame = state.logic_display_frame;
     }
     disp_fps = state.preview_rate.value();
@@ -156,8 +176,8 @@ void render_channel_view(cv::Mat &bgr, int chn_id, uint64_t frame_timestamp_ms, 
     params.depth_background = channel_uses_depth_background(channel);
     params.inference_roi = channel->inference_roi.has_roi() ? &channel->inference_roi : nullptr;
     params.roi_zones = rois;
-    params.results = &results;
-    params.draw_cmds = &commands;
+    params.results = results_ptr;
+    params.draw_cmds = commands_ptr;
     render_runtime_overlays(bgr, params, performance_cache);
     if (failed)
         draw_inference_failure(bgr);
@@ -221,17 +241,15 @@ static gboolean showWidget(GtkWidget *pImage)
     }
 
     /* Render from front buffer, which always contains the latest completely written frame */
-    char *pBuf = g_disp.front;
-    if (NULL == pBuf)
-    {
-        return G_SOURCE_CONTINUE;
-    }
-
     display_lock();
-    GdkPixbuf *pixbuf = gdk_pixbuf_new_from_data((guchar *)pBuf, GDK_COLORSPACE_RGB, FALSE, 8, g_disp.desc->width,
-                                                 g_disp.desc->height, 3 * g_disp.desc->width, NULL, NULL);
-    gtk_image_set_from_pixbuf(GTK_IMAGE(pImage), pixbuf);
-    g_object_unref(pixbuf);
+    char *pBuf = g_disp.front;
+    if (pBuf && g_disp.desc)
+    {
+        GdkPixbuf *pixbuf = gdk_pixbuf_new_from_data((guchar *)pBuf, GDK_COLORSPACE_RGB, FALSE, 8, g_disp.desc->width,
+                                                     g_disp.desc->height, 3 * g_disp.desc->width, NULL, NULL);
+        gtk_image_set_from_pixbuf(GTK_IMAGE(pImage), pixbuf);
+        g_object_unref(pixbuf);
+    }
     display_unlock();
 
     return G_SOURCE_CONTINUE;

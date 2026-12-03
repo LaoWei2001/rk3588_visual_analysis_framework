@@ -1,5 +1,6 @@
 #include "yolo.h"
 #include "rknn_query_utils.h"
+#include "rknn_zero_copy_input.h"
 #include "vision/inference/npu_execution.h"
 #include <algorithm>
 #include <chrono>
@@ -58,37 +59,12 @@ YOLO::~YOLO()
 
 void YOLO::load_labels(const std::string &path)
 {
-    std::ifstream file(path);
-    if (!file.is_open())
-        throw std::runtime_error("cannot open labels: " + path);
-    std::string line;
-    while (std::getline(file, line))
-    {
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (!line.empty())
-            labels_.push_back(line);
-    }
-    file.close();
+    load_label_file(path, labels_, true);
 }
 
 void YOLO::init_rknn(const std::string &model_path, int core_mask)
 {
-    int ret = rknn_init(&ctx_, (void *)model_path.c_str(), 0, 0, NULL);
-    if (ret < 0)
-    {
-        throw std::runtime_error("RKNN init failed");
-    }
-    ret = rknn_set_core_mask(ctx_, (rknn_core_mask)core_mask);
-    npu_core_mask_ = ret < 0 ? 0 : core_mask;
-    if (ret < 0)
-    {
-        printf("[YOLO] warn: set core mask failed, fallback single core\n");
-    }
-    else
-    {
-        printf("[YOLO] use core mask 0x%x\n", core_mask);
-    }
+    model_io::init_rknn_context(model_path, core_mask, "YOLO", ctx_, npu_core_mask_);
 }
 
 void YOLO::query_model_info()
@@ -135,84 +111,16 @@ void YOLO::query_model_info()
 
 bool YOLO::init_zero_copy_input()
 {
-    zero_copy_input_enabled_ = false;
-    in_copy_size_ = static_cast<uint32_t>(model_w_ * model_h_ * 3);
-
-    uint32_t alloc_size = in_copy_size_;
-    if (in_attr_.size_with_stride > alloc_size)
-    {
-        alloc_size = in_attr_.size_with_stride;
-    }
-
-    in_mem_ = rknn_create_mem(ctx_, alloc_size);
-    if (!in_mem_ || !in_mem_->virt_addr)
-    {
-        if (in_mem_)
-            rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        printf("[YOLO] zero-copy input disabled: rknn_create_mem failed\n");
-        return false;
-    }
-
-    in_io_attr_ = in_attr_;
-    in_io_attr_.index = 0;
-    in_io_attr_.type = RKNN_TENSOR_UINT8;
-    in_io_attr_.fmt = RKNN_TENSOR_NHWC;
-    in_io_attr_.pass_through = 0;
-    in_io_attr_.h_stride = 0;
-
-    int ret = rknn_set_io_mem(ctx_, in_mem_, &in_io_attr_);
-    if (ret < 0)
-    {
-        printf("[YOLO] zero-copy input disabled: rknn_set_io_mem failed(%d)\n", ret);
-        rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        return false;
-    }
-
-    zero_copy_input_enabled_ = true;
-    printf("[YOLO] zero-copy input enabled, mem=%u bytes\n", alloc_size);
-
-    /* 一次性缓存 RGA dst handle: 避免每帧 importbuffer_fd/releasebuffer_handle
-     * 的 ioctl 开销. 参数与 worker 调用 rga_convert_resize_handle 时一致:
-     * stride_w = model_w_, stride_h = model_h_, format = RK_FORMAT_RGB_888. */
-    im_handle_param_t rga_dst_param{};
-    rga_dst_param.width = static_cast<uint32_t>(model_w_);
-    rga_dst_param.height = static_cast<uint32_t>(model_h_);
-    rga_dst_param.format = RK_FORMAT_RGB_888;
-    input_rga_handle_ = static_cast<int>(importbuffer_fd(in_mem_->fd, &rga_dst_param));
-    if (input_rga_handle_ == 0)
-        printf("[YOLO] Warning: RGA dst handle cache failed, will import per-frame\n");
-    else
-        printf("[YOLO] RGA dst handle cached (handle=%d)\n", input_rga_handle_);
-
-    return true;
+    zero_copy_input_enabled_ =
+        model_io::init_zero_copy_rgb_input(ctx_, in_attr_, model_w_, model_h_, "YOLO", in_mem_, input_rga_handle_, &in_copy_size_);
+    return zero_copy_input_enabled_;
 }
 
 cv::Mat YOLO::preprocess(cv::Mat &img, LetterBoxInfo &lb)
 {
-    if (img.cols == model_w_ && img.rows == model_h_)
-    {
-        lb.ratio = 1.0f;
-        lb.dw = 0;
-        lb.dh = 0;
-        cv::Mat rgb;
-        cv::cvtColor(img, rgb, cv::COLOR_BGR2RGB);
-        return rgb;
-    }
-
-    float r = std::min((float)model_w_ / img.cols, (float)model_h_ / img.rows);
-    int nw = (int)(img.cols * r), nh = (int)(img.rows * r);
-    lb.ratio = r;
-    lb.dw = (model_w_ - nw) / 2;
-    lb.dh = (model_h_ - nh) / 2;
-
-    cv::Mat resized;
-    cv::resize(img, resized, cv::Size(nw, nh));
-    cv::Mat canvas = cv::Mat(model_h_, model_w_, CV_8UC3, cv::Scalar(114, 114, 114));
-    resized.copyTo(canvas(cv::Rect(lb.dw, lb.dh, nw, nh)));
-    cv::cvtColor(canvas, canvas, cv::COLOR_BGR2RGB);
-    return canvas;
+    cv::Mat rgb;
+    letterbox_bgr_to_rgb(img, model_w_, model_h_, cv::Scalar(114, 114, 114), false, lb, rgb);
+    return rgb;
 }
 
 void YOLO::post_process(void *feat, int out_idx, int feat_h, int feat_w, LetterBoxInfo &lb,

@@ -13,10 +13,11 @@
 
 #include "application/config/config_registry.h"
 #include "application/runtime/service_watchdog.h"
+#include "common/pthread_lock.h"
+#include "common/time_utils.h"
 #include "pipeline/frame_transform.h"
 #include "pipeline/pipeline_runtime.h"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -29,30 +30,8 @@ APP_CTRL *g_pCtrl = nullptr;
 /* 配置采用原子替换写入；250ms 轮询并连续确认两次即可兼顾低延迟和文件稳定性。 */
 static constexpr long CONFIG_MONITOR_INTERVAL_MS = 250;
 
-class PthreadMutexGuard
-{
-  public:
-    explicit PthreadMutexGuard(pthread_mutex_t *mutex) : mutex_(mutex)
-    {
-        pthread_mutex_lock(mutex_);
-    }
-    ~PthreadMutexGuard()
-    {
-        pthread_mutex_unlock(mutex_);
-    }
-    PthreadMutexGuard(const PthreadMutexGuard &) = delete;
-    PthreadMutexGuard &operator=(const PthreadMutexGuard &) = delete;
-
-  private:
-    pthread_mutex_t *mutex_;
-};
-
 /* ---- helpers ---- */
-static uint64_t steady_now_ms(void)
-{
-    auto now = std::chrono::steady_clock::now();
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
-}
+using vision_common::steady_now_ms;
 
 static bool model_runtime_changed(const ChannelConfig &old_channel, const ChannelConfig &new_channel)
 {
@@ -515,54 +494,28 @@ extern "C" void *config_monitor_thread_func(void *arg)
         {
             /* Web 文件进度控制会读取/操作采集器。热切换全过程持锁，避免
              * 控制线程在 stop/delete/rebuild 窗口访问已释放对象。 */
-            PthreadMutexGuard capturer_guard(&ctrl->capturer_mtx);
+            PthreadLock capturer_guard(ctrl->capturer_mtx);
             struct StreamSwitch
             {
                 size_t config_index;
                 int channel_id;
-                std::string old_loc, new_loc, old_type, new_type;
+                std::string old_loc, new_loc;
                 SrcCfg_t old_src, new_src;
             };
             std::vector<StreamSwitch> stream_switches;
 
             for (size_t i = 0; i < update_cnt; ++i)
             {
-                const auto &os = ctrl->config.channels[i].stream;
-                const auto &ns = new_cfg.channels[i].stream;
-                std::string old_type = config_utils::normalize_src_type(os);
-                std::string new_type = config_utils::normalize_src_type(ns);
-                std::string old_loc = config_utils::resolve_stream_location(os, old_type);
-                std::string new_loc = config_utils::resolve_stream_location(ns, new_type);
-
-                bool changed = (old_loc != new_loc) || (old_type != new_type);
-                if (!changed)
-                {
-                    std::string old_enc = os.video_enc.empty() ? "h264" : config_utils::to_lower_copy(os.video_enc);
-                    std::string new_enc = ns.video_enc.empty() ? "h264" : config_utils::to_lower_copy(ns.video_enc);
-                    if (old_enc != new_enc)
-                        changed = true;
-                }
-                if (!changed && (os.loop != ns.loop || os.usb_width != ns.usb_width || os.usb_height != ns.usb_height))
-                    changed = true;
+                const SrcCfg_t old_src = app_ctrl_make_source_cfg(ctrl->config.channels[i].stream);
+                const SrcCfg_t src = app_ctrl_make_source_cfg(new_cfg.channels[i].stream);
+                const bool changed = old_src.location != src.location || old_src.srcType != src.srcType ||
+                                     old_src.videoEncType != src.videoEncType || old_src.loop != src.loop ||
+                                     old_src.usb_width != src.usb_width || old_src.usb_height != src.usb_height;
                 if (!changed)
                     continue;
 
-                SrcCfg_t src;
-                src.srcType = new_type;
-                src.location = new_loc;
-                src.videoEncType = ns.video_enc.empty() ? "h264" : config_utils::to_lower_copy(ns.video_enc);
-                src.loop = ns.loop;
-                src.usb_width = ns.usb_width;
-                src.usb_height = ns.usb_height;
-                SrcCfg_t old_src;
-                old_src.srcType = old_type;
-                old_src.location = old_loc;
-                old_src.videoEncType = os.video_enc.empty() ? "h264" : config_utils::to_lower_copy(os.video_enc);
-                old_src.loop = os.loop;
-                old_src.usb_width = os.usb_width;
-                old_src.usb_height = os.usb_height;
                 stream_switches.push_back(
-                    {i, new_cfg.channels[i].id, old_loc, new_loc, old_type, new_type, old_src, src});
+                    {i, new_cfg.channels[i].id, old_src.location, src.location, old_src, src});
             }
 
             for (auto &sw : stream_switches)
@@ -640,14 +593,7 @@ extern "C" void *config_monitor_thread_func(void *arg)
                         }
                     if (!primary_config)
                         continue;
-                    const auto &ps = primary_config->stream;
-                    SrcCfg_t old_src;
-                    old_src.srcType = config_utils::normalize_src_type(ps);
-                    old_src.location = config_utils::resolve_stream_location(ps, old_src.srcType);
-                    old_src.videoEncType = ps.video_enc.empty() ? "h264" : config_utils::to_lower_copy(ps.video_enc);
-                    old_src.loop = ps.loop;
-                    old_src.usb_width = ps.usb_width;
-                    old_src.usb_height = ps.usb_height;
+                    const SrcCfg_t old_src = app_ctrl_make_source_cfg(primary_config->stream);
 
                     DecChannel *rebuild = new DecChannel(remaining, old_src);
 
@@ -679,7 +625,7 @@ extern "C" void *config_monitor_thread_func(void *arg)
                         pipeline_channel_online(chnId);
                         stream_applied = true;
                         printf("[ConfigMonitor] Channel %d new capturer: %s (%s)\n", chnId, sw.new_loc.c_str(),
-                               sw.new_type.c_str());
+                               sw.new_src.srcType.c_str());
                     }
                     else
                     {
@@ -903,16 +849,22 @@ int app_ctrl_get_tile_rows(void)
     return snapshot->config.tile_rows > required ? snapshot->config.tile_rows : required;
 }
 
-int app_ctrl_get_max_fps(void)
-{
-    auto snapshot = app_ctrl_get_runtime_snapshot();
-    return snapshot && snapshot->config.max_fps > 0 ? snapshot->config.max_fps : 30;
-}
-
 int app_ctrl_get_performance_display(void)
 {
     auto snapshot = app_ctrl_get_runtime_snapshot();
     return snapshot ? (snapshot->config.performance_display ? 1 : 0) : 0;
+}
+
+SrcCfg_t app_ctrl_make_source_cfg(const StreamConfig &stream)
+{
+    SrcCfg_t cfg;
+    cfg.srcType = config_utils::normalize_src_type(stream);
+    cfg.location = config_utils::resolve_stream_location(stream, cfg.srcType);
+    cfg.videoEncType = stream.video_enc.empty() ? "h264" : config_utils::to_lower_copy(stream.video_enc);
+    cfg.loop = stream.loop;
+    cfg.usb_width = stream.usb_width;
+    cfg.usb_height = stream.usb_height;
+    return cfg;
 }
 
 /*======================== 通道数据查询 ========================*/
@@ -924,11 +876,6 @@ float app_ctrl_get_disp_fps(int chnId)
     float v = g_pCtrl->channels_state[chnId].preview_rate.value();
     pthread_mutex_unlock(&g_pCtrl->chn_mtx[chnId]);
     return v;
-}
-
-float app_ctrl_get_infer_fps(int chnId)
-{
-    return inference_get_infer_fps(chnId);
 }
 
 std::string app_ctrl_get_logic_name(int chnId)
@@ -982,6 +929,8 @@ static void fill_channel_publication_config(int chnId, const std::shared_ptr<con
     {
         out->display_order = runtime->channel_config_index[chnId];
         out->logic_name = channel->logic;
+        out->src_type = channel->stream.src_type;
+        out->stream_url = channel->stream.url;
     }
 }
 

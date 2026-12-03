@@ -1,6 +1,6 @@
 /** @file channel_context.cpp 通道上下文的图片访问、参数读取和业务变量发布。 */
+#include "context_access.h"
 #include <channel.h>
-#include <ctime>
 #include <opencv2/imgproc.hpp>
 #include <parameters.h>
 #include <stdexcept>
@@ -59,43 +59,166 @@ cv::Mat &ChannelContext::display_canvas()
 /* unix_ms(epoch 毫秒)→ 本地时区时间串。localtime_r 线程安全(logic 在 worker 线程跑)。 */
 std::string ChannelContext::time_str() const
 {
-    time_t sec = static_cast<time_t>(unix_ms / 1000);
-    struct tm tmv;
-    localtime_r(&sec, &tmv);
-    char buf[24];
-    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
-    return buf;
+    return VisionContextAccess::format_unix_ms(unix_ms);
 }
 
-/*======================== 模块专有参数访问 ========================*/
+std::string GlobalContext::time_str() const
+{
+    return VisionContextAccess::format_unix_ms(unix_ms);
+}
+
+namespace
+{
+template <typename Ctx> bool ctx_has_param(const Ctx &ctx, const char *key)
+{
+    const auto *params = VisionContextAccess::parameters(ctx);
+    return params && params->has(key);
+}
+
+template <typename Ctx, typename T, typename Method>
+bool ctx_read_param(const Ctx &ctx, const char *key, T *out, Method fn)
+{
+    const auto *params = VisionContextAccess::parameters(ctx);
+    return params && (params->*fn)(key, out);
+}
+
+template <typename Ctx, typename T, typename Method>
+T ctx_param_or(const Ctx &ctx, const char *key, T fallback, Method fn)
+{
+    T out = fallback;
+    return ctx_read_param(ctx, key, &out, fn) ? out : fallback;
+}
+} // namespace
+
+/*======================== 模块专有参数访问 (ChannelContext / GlobalContext 共用) ========================*/
 bool ChannelContext::has_param(const char *key) const
 {
-    return logic_parameters && logic_parameters->has(key);
+    return ctx_has_param(*this, key);
 }
-
+bool ChannelContext::read_param_float(const char *key, float *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_float);
+}
+bool ChannelContext::read_param_int(const char *key, int64_t *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_int);
+}
+bool ChannelContext::read_param_bool(const char *key, bool *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_bool);
+}
+bool ChannelContext::read_param_string(const char *key, std::string *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_string);
+}
+bool ChannelContext::read_param_json(const char *key, std::string *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_json);
+}
 float ChannelContext::param_float(const char *key) const
 {
-    return logic_parameters ? logic_parameters->get_float(key) : 0.0f;
+    return param_float(key, 0.0f);
 }
-
+float ChannelContext::param_float(const char *key, float fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_float);
+}
 int64_t ChannelContext::param_int(const char *key) const
 {
-    return logic_parameters ? logic_parameters->get_int(key) : 0;
+    return param_int(key, 0);
 }
-
+int64_t ChannelContext::param_int(const char *key, int64_t fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_int);
+}
 bool ChannelContext::param_bool(const char *key) const
 {
-    return logic_parameters ? logic_parameters->get_bool(key) : false;
+    return param_bool(key, false);
 }
-
+bool ChannelContext::param_bool(const char *key, bool fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_bool);
+}
 std::string ChannelContext::param_string(const char *key) const
 {
-    return logic_parameters ? logic_parameters->get_string(key) : std::string();
+    return param_string(key, std::string());
 }
-
+std::string ChannelContext::param_string(const char *key, const std::string &fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_string);
+}
 std::string ChannelContext::param_json(const char *key) const
 {
-    return logic_parameters ? logic_parameters->get_json(key) : std::string();
+    return param_json(key, std::string());
+}
+std::string ChannelContext::param_json(const char *key, const std::string &fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_json);
+}
+
+bool GlobalContext::has_param(const char *key) const
+{
+    return ctx_has_param(*this, key);
+}
+bool GlobalContext::read_param_float(const char *key, float *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_float);
+}
+bool GlobalContext::read_param_int(const char *key, int64_t *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_int);
+}
+bool GlobalContext::read_param_bool(const char *key, bool *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_bool);
+}
+bool GlobalContext::read_param_string(const char *key, std::string *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_string);
+}
+bool GlobalContext::read_param_json(const char *key, std::string *out) const
+{
+    return ctx_read_param(*this, key, out, &LogicParameterSet::try_get_json);
+}
+float GlobalContext::param_float(const char *key) const
+{
+    return param_float(key, 0.0f);
+}
+float GlobalContext::param_float(const char *key, float fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_float);
+}
+int64_t GlobalContext::param_int(const char *key) const
+{
+    return param_int(key, 0);
+}
+int64_t GlobalContext::param_int(const char *key, int64_t fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_int);
+}
+bool GlobalContext::param_bool(const char *key) const
+{
+    return param_bool(key, false);
+}
+bool GlobalContext::param_bool(const char *key, bool fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_bool);
+}
+std::string GlobalContext::param_string(const char *key) const
+{
+    return param_string(key, std::string());
+}
+std::string GlobalContext::param_string(const char *key, const std::string &fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_string);
+}
+std::string GlobalContext::param_json(const char *key) const
+{
+    return param_json(key, std::string());
+}
+std::string GlobalContext::param_json(const char *key, const std::string &fallback) const
+{
+    return ctx_param_or(*this, key, fallback, &LogicParameterSet::try_get_json);
 }
 
 void ChannelContext::publish_string(const char *key, const std::string &value) const

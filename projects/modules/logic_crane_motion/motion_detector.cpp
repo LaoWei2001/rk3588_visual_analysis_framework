@@ -105,9 +105,17 @@ MotionResult MotionDetector::update(const cv::Mat &frame, const RoiZone *motion_
     int valid_pixels = difference.rows * difference.cols;
     if (motion_zone && motion_zone->polygon.size() >= 3)
     {
-        const cv::Mat mask = build_mask(difference.size(), frame.size(), motion_zone);
-        cv::bitwise_and(difference, mask, difference);
-        valid_pixels = cv::countNonZero(mask);
+        if (cached_prepared_size_ != difference.size() || cached_source_size_ != frame.size() ||
+            cached_mask_polygon_ != motion_zone->polygon || cached_mask_.empty())
+        {
+            cached_mask_ = build_mask(difference.size(), frame.size(), motion_zone);
+            cached_mask_valid_pixels_ = cv::countNonZero(cached_mask_);
+            cached_prepared_size_ = difference.size();
+            cached_source_size_ = frame.size();
+            cached_mask_polygon_ = motion_zone->polygon;
+        }
+        cv::bitwise_and(difference, cached_mask_, difference);
+        valid_pixels = cached_mask_valid_pixels_;
     }
     const int changed_pixels = cv::countNonZero(difference);
     out.change_ratio = valid_pixels > 0 ? static_cast<float>(changed_pixels) / valid_pixels : 0.0f;

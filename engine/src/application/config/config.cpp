@@ -18,7 +18,7 @@
 #include <sstream>
 #include <sys/stat.h>
 
-void init_config_fields(AppConfig &cfg);
+void init_config_fields(void);
 
 namespace config_utils
 {
@@ -229,7 +229,7 @@ bool load_config(const std::string &path, AppConfig &cfg)
     static bool initialized = false;
     if (!initialized)
     {
-        init_config_fields(cfg);
+        init_config_fields();
         initialized = true;
     }
 

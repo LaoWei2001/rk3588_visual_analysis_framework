@@ -114,6 +114,8 @@ LogicSession::LogicSession(const LogicSessionOptions &options) : impl_(new Impl(
 {
 }
 LogicSession::~LogicSession() = default;
+LogicSession::LogicSession(LogicSession &&) noexcept = default;
+LogicSession &LogicSession::operator=(LogicSession &&) noexcept = default;
 
 void LogicSession::run(const LogicFrame &frame)
 {

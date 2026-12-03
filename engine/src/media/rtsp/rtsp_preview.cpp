@@ -1,4 +1,5 @@
 #include "live_source.h"
+#include "pipeline/image_convert.h"
 #include "rtsp_streamer.h"
 #include "rtsp_streamer_internal.h"
 #include <algorithm>
@@ -45,6 +46,8 @@ void rtsp_detail::stop_channel_preview(const std::shared_ptr<RtspStreamer> &stat
     {
         std::lock_guard<std::mutex> lock(state->frame_mutex);
         state->pending_frame.reset();
+        for (auto &slot : state->frame_pool)
+            slot.reset();
     }
     state->dma_pool.reset();
 }
@@ -112,12 +115,7 @@ void rtsp_streamer_submit_channel_frame(int channel_id, const void *data, int fo
     if (!rtsp_streamer_has_channel_client(channel_id) || !data || width <= 0 || height <= 0 ||
         horizontal_stride < width || vertical_stride < height)
         return;
-    const uint64_t pixels = uint64_t(horizontal_stride) * uint64_t(vertical_stride);
-    uint64_t bytes = 0;
-    if (format == RK_FORMAT_YCbCr_420_SP || format == RK_FORMAT_YCrCb_420_SP)
-        bytes = pixels * 3 / 2;
-    else if (format == RK_FORMAT_RGB_888 || format == RK_FORMAT_BGR_888)
-        bytes = pixels * 3;
+    const size_t bytes = raw_frame_byte_size(format, horizontal_stride, vertical_stride);
     if (!bytes || bytes > 64 * 1024 * 1024)
         return;
     std::shared_ptr<RtspStreamer> state;
@@ -131,20 +129,40 @@ void rtsp_streamer_submit_channel_frame(int channel_id, const void *data, int fo
         return;
     try
     {
-        // One immutable latest slot, with at most one older frame held by the
-        // encoder worker. Decoding and inference never wait for MPP or RGA here.
-        auto input = std::make_shared<ChannelPreviewFrame>();
+        // 从预分配三槽池借用空闲槽位并在锁外 memcpy，避免每帧 3MB 堆分配。
+        std::shared_ptr<ChannelPreviewFrame> input;
+        {
+            std::lock_guard<std::mutex> lock(state->frame_mutex);
+            if (state->retired.load())
+                return;
+            for (auto &slot : state->frame_pool)
+            {
+                if (!slot)
+                {
+                    slot = std::make_shared<ChannelPreviewFrame>();
+                    input = slot;
+                    break;
+                }
+                if (slot != state->pending_frame && slot.use_count() == 1)
+                {
+                    input = slot;
+                    break;
+                }
+            }
+        }
+        if (!input)
+            input = std::make_shared<ChannelPreviewFrame>();
         input->format = format;
         input->width = width;
         input->height = height;
         input->stride_w = horizontal_stride;
         input->stride_h = vertical_stride;
-        input->bytes.resize(static_cast<size_t>(bytes));
-        memcpy(input->bytes.data(), data, input->bytes.size());
+        input->bytes.resize(bytes);
+        memcpy(input->bytes.data(), data, bytes);
         {
             std::lock_guard<std::mutex> lock(state->frame_mutex);
             if (!state->retired.load())
-                state->pending_frame = input;
+                state->pending_frame = std::move(input);
         }
     }
     catch (const std::exception &error)

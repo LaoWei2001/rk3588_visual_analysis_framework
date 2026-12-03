@@ -122,7 +122,7 @@ function GlobalLogicForm({ node, onUpdate, inputs }: {
     setDefinitions(current => configSignature(current) === configSignature(value.global_logics) ? current : value.global_logics)
     setChannelDefinitions(current => configSignature(current) === configSignature(value.channel_logics) ? current : value.channel_logics)
     setCatalogError('')
-  }, { enabled: !!appName, scope: appName, immediate: false })
+  }, { enabled: !!appName, scope: appName, immediate: false, intervalMs: 5000 })
 
   useEffect(() => {
     let cancelled = false
@@ -659,7 +659,7 @@ function LogicForm({ node, onUpdate }: { node: Node; onUpdate: Props['onUpdate']
     if (value.error) throw new Error(value.error)
     setLogicDefs(current => configSignature(current) === configSignature(value.channel_logics) ? current : value.channel_logics)
     setCatalogError(null)
-  }, { enabled: !!appName && !catalogLoading, scope: appName, immediate: false })
+  }, { enabled: !!appName && !catalogLoading, scope: appName, immediate: false, intervalMs: 5000 })
 
   useEffect(() => {
     let cancelled = false

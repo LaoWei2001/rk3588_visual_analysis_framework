@@ -23,5 +23,7 @@ class ConfigValidator
     static bool validate_global(const AppConfig &cfg, std::vector<ValidationError> &errors);
     static bool validate_channels(const AppConfig &cfg, std::vector<ValidationError> &errors);
     static bool validate_channels_critical(const AppConfig &cfg, std::vector<ValidationError> &errors);
+    static bool validate_channel_roi_and_models(const ChannelConfig &ch, const std::string &prefix, bool check_npu_core,
+                                                std::vector<ValidationError> &errors);
     static bool file_exists(const std::string &path);
 };

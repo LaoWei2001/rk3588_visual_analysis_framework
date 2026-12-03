@@ -284,7 +284,7 @@ def application_info():
 def overview():
     global _cached, _cached_at
     with _lock:
-        if _cached is not None and 0 <= time.monotonic() - _cached_at < 0.5:
+        if _cached is not None and 0 <= time.monotonic() - _cached_at < 3.0:
             return copy.deepcopy(_cached)
         errors = []
         def section(label, callback, fallback):
@@ -348,7 +348,5 @@ def snapshot():
             except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 value[name] = fallback
                 value['errors'] = (value['errors'] + [name + '：' + str(exc)[:160]])[-12:]
-        system = system_info(value['diagnostics'].get('board', {}))
-        value['system'].update(system)
         value['updated_at'] = time.time()
     return value

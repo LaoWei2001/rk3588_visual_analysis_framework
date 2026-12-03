@@ -28,13 +28,11 @@ struct IntrusionLogicState
     uint64_t confirm_ms = 300;
     uint64_t clear_ms = 1000;
     IntrusionSetting selected_setting = INTRUSION_MIN_SCORE;
+    std::string cached_person_csv;
+    std::vector<std::string> cached_person_labels;
 };
 
-void draw_outlined_status(ChannelContext *ctx, const char *text, const cv::Point &pos, const cv::Scalar &foreground)
-{
-    draw_text(ctx, text, pos, foreground, 0.7, 1, DrawCommand::ALL,
-              /*shadow_enabled=*/true, cv::Scalar(15, 45, 90), 2);
-}
+using crane_safety::draw_outlined_status;
 
 void initialize_controls(ChannelContext *ctx, IntrusionLogicState &state)
 {
@@ -90,9 +88,15 @@ void adjust_selected_setting(IntrusionLogicState &state, bool increase)
 crane_safety::IntrusionConfig read_config(ChannelContext *ctx, IntrusionLogicState &state)
 {
     initialize_controls(ctx, state);
+    const std::string person_csv = ctx->param_string("person_labels");
+    if (person_csv != state.cached_person_csv || state.cached_person_labels.empty())
+    {
+        state.cached_person_csv = person_csv;
+        state.cached_person_labels = crane_safety::split_labels(person_csv);
+    }
     crane_safety::IntrusionConfig config;
     config.enabled = true;
-    config.person_labels = crane_safety::split_labels(ctx->param_string("person_labels"));
+    config.person_labels = state.cached_person_labels;
     config.min_score = state.min_score;
     config.confirm_ms = state.confirm_ms;
     config.clear_ms = state.clear_ms;

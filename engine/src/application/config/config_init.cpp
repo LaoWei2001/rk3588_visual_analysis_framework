@@ -5,9 +5,8 @@
 #include "config.h"
 #include "config_registry.h"
 
-void init_config_fields(AppConfig &cfg)
+void init_config_fields(void)
 {
-    (void)cfg;
 
     // 全局配置
     REG_G("enable_display", BOOL, enable_display);

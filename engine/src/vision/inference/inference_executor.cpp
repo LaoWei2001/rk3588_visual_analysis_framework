@@ -52,7 +52,7 @@ void *inference_worker_thread(void *arg)
                 pthread_mutex_unlock(&tq_ptr->mtx);
                 break;
             }
-            task = tq_ptr->q.front();
+            task = std::move(tq_ptr->q.front());
             tq_ptr->q.pop();
             pthread_mutex_unlock(&tq_ptr->mtx);
         }
@@ -94,12 +94,14 @@ void *inference_worker_thread(void *arg)
             }
 
             int wrote_new = 0;
+            std::shared_ptr<LazyVideoFrame> prev_frame;
             {
                 pthread_mutex_lock(&g_inference.channel_results[task.chnId].mtx);
                 if (seq > g_inference.channel_results[task.chnId].latest_seq)
                 {
                     g_inference.channel_results[task.chnId].data = std::move(filtered);
-                    g_inference.channel_results[task.chnId].frame = task.frame;
+                    prev_frame = std::move(g_inference.channel_results[task.chnId].frame);
+                    g_inference.channel_results[task.chnId].frame = std::move(task.frame);
                     g_inference.channel_results[task.chnId].frame_steady_ms = ts_ms;
                     g_inference.channel_results[task.chnId].frame_unix_ms = task.frame_unix_ms;
                     g_inference.channel_results[task.chnId].video_time_ms = task.video_time_ms;

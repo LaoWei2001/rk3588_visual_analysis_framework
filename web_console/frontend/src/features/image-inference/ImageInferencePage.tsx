@@ -72,15 +72,24 @@ export default function ImageInferencePage() {
     let timer: ReturnType<typeof setTimeout>
     let count = 0
     let wasActive = false
+    const schedule = (delayMs: number) => {
+      if (!stale) timer = setTimeout(poll, delayMs)
+    }
     const poll = async () => {
+      if (document.visibilityState === 'hidden') {
+        schedule(3000)
+        return
+      }
       const mutation = jobMutation.current
+      let nextDelay = 3000
       try {
         const value = await fetchCurrentImageJob()
         // A delayed poll must not undo a submission, cancellation or cleanup.
         if (stale || mutation !== jobMutation.current) return
         setJob(value); setPollError('')
         const running = value !== null && !imageJobFinished(value.status)
-        if (++count % 10 === 0 || running !== wasActive) {
+        if (running) nextDelay = 1000
+        if ((running && ++count % 10 === 0) || running !== wasActive) {
           wasActive = running
           const caps = await fetchImageCapabilities()
           if (!stale && mutation === jobMutation.current) setCapabilities(caps)
@@ -88,11 +97,18 @@ export default function ImageInferencePage() {
       } catch (error) {
         if (!stale && mutation === jobMutation.current) setPollError(apiErrorMessage(error))
       } finally {
-        if (!stale) timer = setTimeout(poll, 1000)
+        schedule(nextDelay)
       }
     }
     void poll()
-    return () => { stale = true; clearTimeout(timer) }
+    const visible = () => {
+      if (document.visibilityState === 'visible') {
+        clearTimeout(timer)
+        void poll()
+      }
+    }
+    document.addEventListener('visibilitychange', visible)
+    return () => { stale = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible) }
   }, [])
 
   const chooseFiles = (chosen: FileList | null) => {

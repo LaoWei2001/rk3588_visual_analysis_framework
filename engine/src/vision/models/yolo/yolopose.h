@@ -90,10 +90,8 @@ class YoloPose : public ModelBase
 
   private:
     rknn_context ctx_ = 0;
-    int io_num_in_ = 0;
     int io_num_out_ = 0;
     rknn_tensor_attr in_attr_{};
-    rknn_tensor_attr in_io_attr_{};
     std::vector<rknn_tensor_attr> out_attrs_;
 
     int model_w_ = 640;

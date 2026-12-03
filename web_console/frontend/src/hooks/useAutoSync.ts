@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { apiErrorMessage } from '../api/http'
 import { configReadEpoch } from '../utils/configReadEpoch'
 
 // Compare configuration content, independently of JSON object key order.
@@ -8,7 +9,12 @@ export const configSignature = (value: unknown): string => JSON.stringify(value,
 
 /** One read at a time; late reads cannot cross a mutation, scope change, or unmount. */
 export function useAutoSync<T>(read: () => Promise<T>, apply: (value: T) => void,
-  { enabled = true, scope = '', immediate = true }: { enabled?: boolean; scope?: string; immediate?: boolean } = {}) {
+  { enabled = true, scope = '', immediate = true, intervalMs = 1000 }: {
+    enabled?: boolean
+    scope?: string
+    immediate?: boolean
+    intervalMs?: number
+  } = {}) {
   const latest = useRef({ read, apply, enabled })
   latest.current = { read, apply, enabled }
   const [error, setError] = useState('')
@@ -25,17 +31,16 @@ export function useAutoSync<T>(read: () => Promise<T>, apply: (value: T) => void
         if (active && latest.current.enabled && epoch === configReadEpoch()) { latest.current.apply(value); setError('') }
       } catch (failure) {
         if (active && latest.current.enabled && epoch === configReadEpoch()) {
-          const e = failure as { response?: { data?: { detail?: unknown } }; message?: string }
-          setError(typeof e.response?.data?.detail === 'string' ? e.response.data.detail : e.message || String(failure))
+          setError(apiErrorMessage(failure))
         }
       } finally { pending = false }
     }
     if (immediate) void refresh()
-    const timer = window.setInterval(() => void refresh(), 1000)
+    const timer = window.setInterval(() => void refresh(), intervalMs)
     const visible = () => { if (document.visibilityState === 'visible') void refresh() }
     document.addEventListener('visibilitychange', visible)
     return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', visible) }
-  }, [enabled, scope, immediate])
+  }, [enabled, scope, immediate, intervalMs])
   return error
 }
 

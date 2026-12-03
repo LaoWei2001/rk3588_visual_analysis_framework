@@ -283,7 +283,8 @@ static void draw_alpha_region(cv::Mat &image, const cv::Rect &bounds, double alp
         return;
 
     cv::Mat dst = image(bounds);
-    cv::Mat overlay = dst.clone();
+    thread_local cv::Mat overlay;
+    dst.copyTo(overlay);
     draw(overlay, bounds.tl());
     cv::addWeighted(overlay, a, dst, 1.0 - a, 0.0, dst);
 }
@@ -292,6 +293,171 @@ static int draw_padding(int thickness, bool antialiased)
 {
     const int stroke_padding = thickness > 0 ? (thickness + 1) / 2 : 0;
     return stroke_padding + (antialiased ? 2 : 1);
+}
+
+template <typename DrawFn>
+static void draw_padded_alpha_region(cv::Mat &image, int64_t left, int64_t top, int64_t right, int64_t bottom, int pad,
+                                     double alpha, DrawFn draw)
+{
+    const cv::Rect bounds = clipped_draw_bounds(image, left - pad, top - pad, right + pad, bottom + pad);
+    draw_alpha_region(image, bounds, alpha, draw);
+}
+
+static inline int scale_thickness(int t, double draw_scale)
+{
+    return t < 0 ? t : std::max(1, cvRound(t * draw_scale));
+}
+
+static void render_rect_primitive(cv::Mat &image, const cv::Rect &rect, const cv::Scalar &color, int thickness,
+                                  double alpha, float scale_x, float scale_y, double draw_scale)
+{
+    cv::Rect r(static_cast<int>(rect.x * scale_x), static_cast<int>(rect.y * scale_y),
+               static_cast<int>(rect.width * scale_x), static_cast<int>(rect.height * scale_y));
+    r.x = std::max(0, r.x);
+    r.y = std::max(0, r.y);
+    if (r.x + r.width > image.cols)
+        r.width = image.cols - r.x;
+    if (r.y + r.height > image.rows)
+        r.height = image.rows - r.y;
+    if (r.width <= 0 || r.height <= 0)
+        return;
+
+    const int scaled_thickness = scale_thickness(thickness, draw_scale);
+    if (alpha < 0.999)
+    {
+        const int pad = draw_padding(scaled_thickness, false);
+        draw_padded_alpha_region(image, r.x, r.y, static_cast<int64_t>(r.x) + r.width,
+                                 static_cast<int64_t>(r.y) + r.height, pad, alpha,
+                                 [&](cv::Mat &overlay, const cv::Point &origin) {
+                                     cv::rectangle(overlay, cv::Rect(r.tl() - origin, r.size()), color,
+                                                   scaled_thickness);
+                                 });
+    }
+    else
+    {
+        cv::rectangle(image, r, color, scaled_thickness);
+    }
+}
+
+static void render_circle_primitive(cv::Mat &image, const cv::Point &center, int radius, const cv::Scalar &color,
+                                    int thickness, double alpha, float scale_x, float scale_y, double draw_scale)
+{
+    /* 当 scale_x != scale_y（非均匀缩放）时，用椭圆代替正圆，
+     * 使屏幕上显示的边界与逻辑判断的欧氏距离边界完全对应。 */
+    const cv::Point ec(static_cast<int>(center.x * scale_x), static_cast<int>(center.y * scale_y));
+    const cv::Size es(static_cast<int>(radius * scale_x), static_cast<int>(radius * scale_y));
+    if (es.width < 0 || es.height < 0)
+        return;
+
+    const int scaled_thickness = scale_thickness(thickness, draw_scale);
+    if (alpha < 0.999)
+    {
+        const int pad = draw_padding(scaled_thickness, true);
+        draw_padded_alpha_region(image, static_cast<int64_t>(ec.x) - es.width, static_cast<int64_t>(ec.y) - es.height,
+                                 static_cast<int64_t>(ec.x) + es.width + 1, static_cast<int64_t>(ec.y) + es.height + 1,
+                                 pad, alpha, [&](cv::Mat &overlay, const cv::Point &origin) {
+                                     cv::ellipse(overlay, ec - origin, es, 0, 0, 360, color, scaled_thickness);
+                                 });
+    }
+    else
+    {
+        cv::ellipse(image, ec, es, 0, 0, 360, color, scaled_thickness);
+    }
+}
+
+static void render_line_primitive(cv::Mat &image, const cv::Point &pt1, const cv::Point &pt2, const cv::Scalar &color,
+                                  int thickness, float scale_x, float scale_y, double draw_scale)
+{
+    cv::line(image, cv::Point(static_cast<int>(pt1.x * scale_x), static_cast<int>(pt1.y * scale_y)),
+             cv::Point(static_cast<int>(pt2.x * scale_x), static_cast<int>(pt2.y * scale_y)), color,
+             scale_thickness(thickness, draw_scale));
+}
+
+static void scale_points_scratch(const std::vector<cv::Point> &points, float scale_x, float scale_y,
+                                 std::vector<cv::Point> &out)
+{
+    out.clear();
+    out.reserve(points.size());
+    for (const auto &q : points)
+        out.emplace_back(static_cast<int>(q.x * scale_x), static_cast<int>(q.y * scale_y));
+}
+
+static void render_polyline_primitive(cv::Mat &image, const std::vector<cv::Point> &points, const cv::Scalar &color,
+                                      int thickness, double alpha, bool closed, float scale_x, float scale_y,
+                                      double draw_scale)
+{
+    if (points.size() < 2)
+        return;
+    thread_local std::vector<cv::Point> scaled_pts;
+    scale_points_scratch(points, scale_x, scale_y, scaled_pts);
+
+    const int scaled_thickness = scale_thickness(thickness, draw_scale);
+    if (alpha < 0.999)
+    {
+        const int pad = draw_padding(scaled_thickness, true);
+        const cv::Rect pb = cv::boundingRect(scaled_pts);
+        thread_local std::vector<cv::Point> local_pts;
+        draw_padded_alpha_region(image, pb.x, pb.y, static_cast<int64_t>(pb.x) + pb.width,
+                                 static_cast<int64_t>(pb.y) + pb.height, pad, alpha,
+                                 [&](cv::Mat &overlay, const cv::Point &origin) {
+                                     local_pts.clear();
+                                     local_pts.reserve(scaled_pts.size());
+                                     for (const cv::Point &point : scaled_pts)
+                                         local_pts.push_back(point - origin);
+                                     cv::polylines(overlay, local_pts, closed, color, scaled_thickness, cv::LINE_AA);
+                                 });
+    }
+    else
+    {
+        cv::polylines(image, scaled_pts, closed, color, scaled_thickness, cv::LINE_AA);
+    }
+}
+
+static void render_poly_filled_primitive(cv::Mat &image, const std::vector<cv::Point> &points, const cv::Scalar &color,
+                                         double alpha, float scale_x, float scale_y)
+{
+    if (points.size() < 3)
+        return;
+    thread_local std::vector<cv::Point> scaled_pts;
+    scale_points_scratch(points, scale_x, scale_y, scaled_pts);
+    const cv::Point *poly_ptr = scaled_pts.data();
+    const int poly_n = static_cast<int>(scaled_pts.size());
+    if (alpha < 0.999)
+    {
+        const int pad = draw_padding(/*filled*/ -1, true);
+        const cv::Rect pb = cv::boundingRect(scaled_pts);
+        draw_padded_alpha_region(
+            image, pb.x, pb.y, static_cast<int64_t>(pb.x) + pb.width, static_cast<int64_t>(pb.y) + pb.height, pad,
+            alpha, [&](cv::Mat &overlay, const cv::Point &origin) {
+                cv::fillPoly(overlay, &poly_ptr, &poly_n, 1, color, cv::LINE_AA, 0, cv::Point(-origin.x, -origin.y));
+            });
+    }
+    else
+    {
+        cv::fillPoly(image, &poly_ptr, &poly_n, 1, color, cv::LINE_AA);
+    }
+}
+
+static void render_text_primitive(cv::Mat &image, const char *text, const cv::Point &pos, const cv::Scalar &color,
+                                  double font_scale, int thickness, bool shadow_enabled,
+                                  const cv::Scalar &shadow_color, int shadow_width, bool align_right, float scale_x,
+                                  float scale_y, double draw_scale)
+{
+    if (!text || !*text)
+        return;
+    const double adapted_font_scale = std::max(0.3, font_scale * draw_scale);
+    cv::Point text_pos(static_cast<int>(pos.x * scale_x), static_cast<int>(pos.y * scale_y));
+    if (align_right)
+    {
+        const int font_height = std::max(12, static_cast<int>(std::lround(adapted_font_scale * 30.0)));
+        cv::Size text_size;
+        int baseline = 0;
+        if (measure_text_unicode(text, font_height, /*filled*/ -1, text_size, baseline))
+            text_pos.x -= text_size.width;
+    }
+    const int scaled_shadow = std::max(1, static_cast<int>(std::lround(shadow_width * draw_scale)));
+    put_text_auto(image, text, text_pos, adapted_font_scale, color, thickness, shadow_enabled, shadow_color,
+                  scaled_shadow);
 }
 
 } // namespace
@@ -332,6 +498,9 @@ static void draw_pose_overlay(cv::Mat &screen_roi, const std::vector<AlgoResult>
 void vision::render_overlays(cv::Mat &screen_roi, const vision::OverlayOptions &p,
                              vision::OverlayCache *performance_cache)
 {
+    if (screen_roi.empty() || screen_roi.type() != CV_8UC3 || p.inputW <= 0 || p.inputH <= 0)
+        return;
+
     // Select the base before ROI/boxes/text, so no later fill erases annotations.
     // A configured depth stream never exposes the source while waiting for data.
     const bool has_depth = p.results && draw_depth_background(screen_roi, *p.results, p.chnId, p.result_frame_id);
@@ -339,26 +508,27 @@ void vision::render_overlays(cv::Mat &screen_roi, const vision::OverlayOptions &
         screen_roi.setTo(cv::Scalar(0, 0, 0));
     /* 推理 ROI 是纯输出叠加层：此函数只接收已经完成模型推理的显示画面，
      * 因而边界和文字不会进入模型，也不会污染业务逻辑读取的 source/model frame。 */
+    thread_local std::vector<cv::Point> roi_scratch;
     if (p.show_system_overlays && p.inference_roi && p.inference_roi->has_roi())
     {
         const InferenceRoiConfig &roi = *p.inference_roi;
-        std::vector<cv::Point> points;
-        points.reserve(roi.polygon.size());
+        roi_scratch.clear();
+        roi_scratch.reserve(roi.polygon.size());
         for (const auto &point : roi.polygon)
-            points.emplace_back(cvRound(point.first * screen_roi.cols), cvRound(point.second * screen_roi.rows));
-        if (points.size() >= 3)
+            roi_scratch.emplace_back(cvRound(point.first * screen_roi.cols), cvRound(point.second * screen_roi.rows));
+        if (roi_scratch.size() >= 3)
         {
             const double scale = (static_cast<double>(screen_roi.cols) + screen_roi.rows) / (640.0 + 640.0);
             const int thickness = std::max(2, cvRound(2.0 * scale));
             const cv::Scalar color(255, 255, 0); /* BGR cyan，与黄色业务 ROI 区分。 */
-            cv::polylines(screen_roi, points, true, color, thickness, cv::LINE_AA);
-            const cv::Point label_at(std::max(4, points.front().x + 5), std::max(18, points.front().y - 6));
+            cv::polylines(screen_roi, roi_scratch, true, color, thickness, cv::LINE_AA);
+            const cv::Point label_at(std::max(4, roi_scratch.front().x + 5), std::max(18, roi_scratch.front().y - 6));
             put_text_auto(screen_roi, "推理 ROI", label_at, std::max(0.45, 0.55 * scale), color, 1);
         }
     }
 
     // ROI 区域(可多个)：顶点均为业务坐标系(640×640)(同检测框)，统一按 inputW/inputH 缩放到当前窗口后逐个画。
-    if (p.show_system_overlays && p.roi_zones && !p.roi_zones->empty() && p.inputW > 0 && p.inputH > 0)
+    if (p.show_system_overlays && p.roi_zones && !p.roi_zones->empty())
     {
         const float sx = static_cast<float>(screen_roi.cols) / static_cast<float>(p.inputW);
         const float sy = static_cast<float>(screen_roi.rows) / static_cast<float>(p.inputH);
@@ -367,11 +537,11 @@ void vision::render_overlays(cv::Mat &screen_roi, const vision::OverlayOptions &
         {
             if (zone.polygon.size() < 3)
                 continue;
-            std::vector<cv::Point> roi;
-            roi.reserve(zone.polygon.size());
+            roi_scratch.clear();
+            roi_scratch.reserve(zone.polygon.size());
             for (const auto &pt : zone.polygon)
-                roi.emplace_back(static_cast<int>(pt.x * sx), static_cast<int>(pt.y * sy));
-            cv::polylines(screen_roi, roi, true, cv::Scalar(0, 255, 255), thick);
+                roi_scratch.emplace_back(static_cast<int>(pt.x * sx), static_cast<int>(pt.y * sy));
+            cv::polylines(screen_roi, roi_scratch, true, cv::Scalar(0, 255, 255), thick);
         }
     }
 
@@ -384,7 +554,6 @@ void vision::render_overlays(cv::Mat &screen_roi, const vision::OverlayOptions &
      * 这里按位置同一比例缩放粗细，效果等同"在模型分辨率上绘制再整体缩放"，
      * 又不打乱 RGA 把原始帧直缩到 tile 的高效路径。 */
     const double draw_scale = (static_cast<double>(scale_x) + static_cast<double>(scale_y)) * 0.5;
-    auto thk = [draw_scale](int t) { return t < 0 ? t : std::max(1, cvRound(t * draw_scale)); };
 
     // Segmentation mask
     if (p.show_system_overlays && p.results && !p.results->empty())
@@ -414,7 +583,7 @@ void vision::render_overlays(cv::Mat &screen_roi, const vision::OverlayOptions &
 
             const cv::Scalar color = (res.box_color[0] >= 0) ? res.box_color : cv::Scalar(0, 255, 0);
             // 检测框至少保留 2 像素，较大的输出画面继续按窗口比例放大。
-            const int detection_thickness = std::max(2, thk(2));
+            const int detection_thickness = std::max(2, scale_thickness(2, draw_scale));
             if (res.has_obb)
             {
                 for (int i = 0; i < 4; ++i)
@@ -446,146 +615,30 @@ void vision::render_overlays(cv::Mat &screen_roi, const vision::OverlayOptions &
                 continue;
             switch (cmd.type)
             {
-            case DrawCommand::RECT: {
-                cv::Rect r(static_cast<int>(cmd.rect.x * scale_x), static_cast<int>(cmd.rect.y * scale_y),
-                           static_cast<int>(cmd.rect.width * scale_x), static_cast<int>(cmd.rect.height * scale_y));
-
-                // 边界保护：防止坐标溢出或出现负数宽高等导致 OpenCV crash
-                r.x = std::max(0, r.x);
-                r.y = std::max(0, r.y);
-                if (r.x + r.width > screen_roi.cols)
-                    r.width = screen_roi.cols - r.x;
-                if (r.y + r.height > screen_roi.rows)
-                    r.height = screen_roi.rows - r.y;
-
-                if (r.width > 0 && r.height > 0)
-                {
-                    if (cmd.alpha < 0.999)
-                    {
-                        const int thickness = thk(cmd.thickness);
-                        const int pad = draw_padding(thickness, false);
-                        const cv::Rect bounds = clipped_draw_bounds(
-                            screen_roi, static_cast<int64_t>(r.x) - pad, static_cast<int64_t>(r.y) - pad,
-                            static_cast<int64_t>(r.x) + r.width + pad, static_cast<int64_t>(r.y) + r.height + pad);
-                        draw_alpha_region(
-                            screen_roi, bounds, cmd.alpha, [&](cv::Mat &overlay, const cv::Point &origin) {
-                                cv::rectangle(overlay, cv::Rect(r.tl() - origin, r.size()), cmd.color, thickness);
-                            });
-                    }
-                    else
-                        cv::rectangle(screen_roi, r, cmd.color, thk(cmd.thickness));
-                }
+            case DrawCommand::RECT:
+                render_rect_primitive(screen_roi, cmd.rect, cmd.color, cmd.thickness, cmd.alpha, scale_x, scale_y,
+                                      draw_scale);
                 break;
-            }
-            case DrawCommand::CIRCLE: {
-                /* 当 scale_x != scale_y（非均匀缩放）时，用椭圆代替正圆，
-                 * 使屏幕上显示的边界与逻辑判断的欧氏距离边界完全对应。
-                 * 均匀缩放时退化为正圆，行为与原来完全一致。 */
-                const cv::Point ec(static_cast<int>(cmd.center.x * scale_x), static_cast<int>(cmd.center.y * scale_y));
-                const cv::Size es(static_cast<int>(cmd.radius * scale_x), static_cast<int>(cmd.radius * scale_y));
-                if (es.width < 0 || es.height < 0)
-                    break;
-                if (cmd.alpha < 0.999)
-                {
-                    const int thickness = thk(cmd.thickness);
-                    const int pad = draw_padding(thickness, true);
-                    const cv::Rect bounds = clipped_draw_bounds(screen_roi, static_cast<int64_t>(ec.x) - es.width - pad,
-                                                                static_cast<int64_t>(ec.y) - es.height - pad,
-                                                                static_cast<int64_t>(ec.x) + es.width + pad + 1,
-                                                                static_cast<int64_t>(ec.y) + es.height + pad + 1);
-                    draw_alpha_region(screen_roi, bounds, cmd.alpha, [&](cv::Mat &overlay, const cv::Point &origin) {
-                        cv::ellipse(overlay, ec - origin, es, 0, 0, 360, cmd.color, thickness);
-                    });
-                }
-                else
-                    cv::ellipse(screen_roi, ec, es, 0, 0, 360, cmd.color, thk(cmd.thickness));
+            case DrawCommand::CIRCLE:
+                render_circle_primitive(screen_roi, cmd.center, cmd.radius, cmd.color, cmd.thickness, cmd.alpha,
+                                        scale_x, scale_y, draw_scale);
                 break;
-            }
             case DrawCommand::LINE:
-                cv::line(screen_roi,
-                         cv::Point(static_cast<int>(cmd.pt1.x * scale_x), static_cast<int>(cmd.pt1.y * scale_y)),
-                         cv::Point(static_cast<int>(cmd.pt2.x * scale_x), static_cast<int>(cmd.pt2.y * scale_y)),
-                         cmd.color, thk(cmd.thickness));
+                render_line_primitive(screen_roi, cmd.pt1, cmd.pt2, cmd.color, cmd.thickness, scale_x, scale_y,
+                                      draw_scale);
                 break;
-            case DrawCommand::POLYLINE: {
-                if (cmd.points.size() < 2)
-                    break;
-                std::vector<cv::Point> pts;
-                pts.reserve(cmd.points.size());
-                for (const auto &q : cmd.points)
-                    pts.emplace_back(static_cast<int>(q.x * scale_x), static_cast<int>(q.y * scale_y));
-                if (cmd.alpha < 0.999)
-                {
-                    /* 半透明：折线画到副本再整体融合；自交叠处只画一次，不会越叠越暗。
-                     * 只复制轨迹包围区域，避免每条轨迹都 clone + blend 整张 tile。 */
-                    const int thickness = thk(cmd.thickness);
-                    const int pad = draw_padding(thickness, true);
-                    const cv::Rect point_bounds = cv::boundingRect(pts);
-                    const cv::Rect bounds =
-                        clipped_draw_bounds(screen_roi, static_cast<int64_t>(point_bounds.x) - pad,
-                                            static_cast<int64_t>(point_bounds.y) - pad,
-                                            static_cast<int64_t>(point_bounds.x) + point_bounds.width + pad,
-                                            static_cast<int64_t>(point_bounds.y) + point_bounds.height + pad);
-                    draw_alpha_region(screen_roi, bounds, cmd.alpha, [&](cv::Mat &overlay, const cv::Point &origin) {
-                        std::vector<cv::Point> local_pts;
-                        local_pts.reserve(pts.size());
-                        for (const cv::Point &point : pts)
-                            local_pts.push_back(point - origin);
-                        cv::polylines(overlay, local_pts, cmd.closed, cmd.color, thickness, cv::LINE_AA);
-                    });
-                }
-                else
-                {
-                    cv::polylines(screen_roi, pts, cmd.closed, cmd.color, thk(cmd.thickness), cv::LINE_AA);
-                }
+            case DrawCommand::POLYLINE:
+                render_polyline_primitive(screen_roi, cmd.points, cmd.color, cmd.thickness, cmd.alpha, cmd.closed,
+                                          scale_x, scale_y, draw_scale);
                 break;
-            }
-            case DrawCommand::POLY_FILLED: {
-                if (cmd.points.size() < 3)
-                    break;
-                std::vector<cv::Point> pts;
-                pts.reserve(cmd.points.size());
-                for (const auto &q : cmd.points)
-                    pts.emplace_back(static_cast<int>(q.x * scale_x), static_cast<int>(q.y * scale_y));
-                if (cmd.alpha < 0.999)
-                {
-                    const int pad = draw_padding(/*filled*/ -1, true);
-                    const cv::Rect point_bounds = cv::boundingRect(pts);
-                    const cv::Rect bounds =
-                        clipped_draw_bounds(screen_roi, static_cast<int64_t>(point_bounds.x) - pad,
-                                            static_cast<int64_t>(point_bounds.y) - pad,
-                                            static_cast<int64_t>(point_bounds.x) + point_bounds.width + pad,
-                                            static_cast<int64_t>(point_bounds.y) + point_bounds.height + pad);
-                    draw_alpha_region(screen_roi, bounds, cmd.alpha, [&](cv::Mat &overlay, const cv::Point &origin) {
-                        cv::fillPoly(overlay, std::vector<std::vector<cv::Point>>{pts}, cmd.color, cv::LINE_AA, 0,
-                                     cv::Point(-origin.x, -origin.y));
-                    });
-                }
-                else
-                    cv::fillPoly(screen_roi, std::vector<std::vector<cv::Point>>{pts}, cmd.color, cv::LINE_AA);
+            case DrawCommand::POLY_FILLED:
+                render_poly_filled_primitive(screen_roi, cmd.points, cmd.color, cmd.alpha, scale_x, scale_y);
                 break;
-            }
-            case DrawCommand::TEXT: {
-                // 自适应文字大小：基于画面缩放比例调整，同时限制一个最小可读字号
-                double adapted_font_scale = cmd.font_scale * ((scale_x + scale_y) * 0.5f);
-                adapted_font_scale = std::max(0.3, adapted_font_scale);
-
-                cv::Point text_pos(static_cast<int>(cmd.text_pos.x * scale_x),
-                                   static_cast<int>(cmd.text_pos.y * scale_y));
-                if (cmd.text_align_right)
-                {
-                    const int font_height = std::max(12, static_cast<int>(std::lround(adapted_font_scale * 30.0)));
-                    cv::Size text_size;
-                    int baseline = 0;
-                    if (measure_text_unicode(cmd.text, font_height, /*filled*/ -1, text_size, baseline))
-                        text_pos.x -= text_size.width;
-                }
-                const int shadow_width =
-                    std::max(1, static_cast<int>(std::lround(cmd.text_shadow_width * (scale_x + scale_y) * 0.5f)));
-                put_text_auto(screen_roi, cmd.text, text_pos, adapted_font_scale, cmd.color, cmd.thickness,
-                              cmd.text_shadow_enabled, cmd.text_shadow_color, shadow_width);
+            case DrawCommand::TEXT:
+                render_text_primitive(screen_roi, cmd.text.c_str(), cmd.text_pos, cmd.color, cmd.font_scale,
+                                      cmd.thickness, cmd.text_shadow_enabled, cmd.text_shadow_color,
+                                      cmd.text_shadow_width, cmd.text_align_right, scale_x, scale_y, draw_scale);
                 break;
-            }
             }
         }
     }
@@ -656,4 +709,52 @@ void vision::render_performance_overlay(cv::Mat &screen_roi, const vision::Overl
         cache->background.release();
         cache->visible = false;
     }
+}
+
+/*======================== 直接绘制到自有图像实现 ========================*/
+namespace
+{
+bool valid_bgr_canvas(const cv::Mat &bgr)
+{
+    return !bgr.empty() && bgr.type() == CV_8UC3;
+}
+} // namespace
+
+void draw_rect(cv::Mat &bgr, const cv::Rect &rect, const cv::Scalar &color, int thickness, double alpha)
+{
+    if (valid_bgr_canvas(bgr))
+        render_rect_primitive(bgr, rect, color, thickness, alpha, 1.0f, 1.0f, 1.0);
+}
+
+void draw_circle(cv::Mat &bgr, const cv::Point &center, int radius, const cv::Scalar &color, int thickness, double alpha)
+{
+    if (valid_bgr_canvas(bgr))
+        render_circle_primitive(bgr, center, radius, color, thickness, alpha, 1.0f, 1.0f, 1.0);
+}
+
+void draw_line(cv::Mat &bgr, const cv::Point &pt1, const cv::Point &pt2, const cv::Scalar &color, int thickness)
+{
+    if (valid_bgr_canvas(bgr))
+        render_line_primitive(bgr, pt1, pt2, color, thickness, 1.0f, 1.0f, 1.0);
+}
+
+void draw_text(cv::Mat &bgr, const char *text, const cv::Point &pos, const cv::Scalar &color, double font_scale,
+               int thickness, bool shadow_enabled, const cv::Scalar &shadow_color, int shadow_width, bool align_right)
+{
+    if (valid_bgr_canvas(bgr))
+        render_text_primitive(bgr, text, pos, color, font_scale, thickness, shadow_enabled, shadow_color, shadow_width,
+                              align_right, 1.0f, 1.0f, 1.0);
+}
+
+void draw_polyline(cv::Mat &bgr, const std::vector<cv::Point> &points, const cv::Scalar &color, int thickness,
+                   double alpha, bool closed)
+{
+    if (valid_bgr_canvas(bgr))
+        render_polyline_primitive(bgr, points, color, thickness, alpha, closed, 1.0f, 1.0f, 1.0);
+}
+
+void draw_poly_filled(cv::Mat &bgr, const std::vector<cv::Point> &points, const cv::Scalar &color, double alpha)
+{
+    if (valid_bgr_canvas(bgr))
+        render_poly_filled_primitive(bgr, points, color, alpha, 1.0f, 1.0f);
 }

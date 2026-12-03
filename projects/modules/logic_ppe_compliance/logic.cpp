@@ -33,6 +33,10 @@ struct PersonEvidence
 struct PpeLogicState
 {
     std::unordered_map<int, PersonEvidence> people;
+    std::string cached_person_csv;
+    std::vector<std::string> person_labels;
+    std::array<std::string, VIOLATION_TYPE_COUNT> cached_violation_csv;
+    std::array<std::vector<std::string>, VIOLATION_TYPE_COUNT> violation_labels;
 };
 
 struct TrackedPerson
@@ -58,8 +62,9 @@ const char *violation_label(ViolationType type)
     return "未知违规";
 }
 
-bool matches_label(const std::string &label, const std::string &configured_labels)
+void split_csv_labels(const std::string &configured_labels, std::vector<std::string> &out)
 {
+    out.clear();
     size_t begin = 0;
     while (begin < configured_labels.size())
     {
@@ -71,13 +76,17 @@ bool matches_label(const std::string &label, const std::string &configured_label
             ++first;
         while (last > first && configured_labels[last - 1] == ' ')
             --last;
-        if (label == configured_labels.substr(first, last - first))
-            return true;
+        if (first < last)
+            out.emplace_back(configured_labels.substr(first, last - first));
         if (end == std::string::npos)
             break;
         begin = end + 1;
     }
-    return false;
+}
+
+bool matches_label(const std::string &label, const std::vector<std::string> &labels)
+{
+    return std::find(labels.begin(), labels.end(), label) != labels.end();
 }
 
 int unique_person_for_box(const cv::Rect &box, const std::vector<TrackedPerson> &people)
@@ -112,10 +121,23 @@ static void logic_ppe_compliance(ChannelContext *ctx)
         return;
     }
 
-    const std::string person_labels = ctx->param_string("person_labels");
-    const std::array<std::string, VIOLATION_TYPE_COUNT> violation_labels = {ctx->param_string("no_helmet_labels"),
-                                                                            ctx->param_string("no_workwear_labels"),
-                                                                            ctx->param_string("no_gloves_labels")};
+    const std::string person_csv = ctx->param_string("person_labels");
+    if (person_csv != state.cached_person_csv || state.person_labels.empty())
+    {
+        state.cached_person_csv = person_csv;
+        split_csv_labels(person_csv, state.person_labels);
+    }
+    const std::array<std::string, VIOLATION_TYPE_COUNT> violation_csv = {ctx->param_string("no_helmet_labels"),
+                                                                         ctx->param_string("no_workwear_labels"),
+                                                                         ctx->param_string("no_gloves_labels")};
+    for (int type = 0; type < VIOLATION_TYPE_COUNT; ++type)
+    {
+        if (violation_csv[type] != state.cached_violation_csv[type] || state.violation_labels[type].empty())
+        {
+            state.cached_violation_csv[type] = violation_csv[type];
+            split_csv_labels(violation_csv[type], state.violation_labels[type]);
+        }
+    }
     const std::array<bool, VIOLATION_TYPE_COUNT> enabled = {
         ctx->param_bool("check_helmet"), ctx->param_bool("check_workwear"), ctx->param_bool("check_gloves")};
     const float min_person_score = static_cast<float>(ctx->param_float("person_min_score"));
@@ -125,11 +147,20 @@ static void logic_ppe_compliance(ChannelContext *ctx)
     const int required_observations = static_cast<int>(ctx->param_int("required_observations"));
     const uint64_t required_span_ms = static_cast<uint64_t>(ctx->param_int("required_span_ms"));
     const uint64_t now_ms = ctx->timestamp_ms;
+    const uint64_t stale_ttl_ms = std::max<uint64_t>(60000U, evidence_window_ms * 2U);
+
+    for (auto it = state.people.begin(); it != state.people.end();)
+    {
+        if (now_ms > it->second.last_seen_ms && now_ms - it->second.last_seen_ms > stale_ttl_ms)
+            it = state.people.erase(it);
+        else
+            ++it;
+    }
 
     std::vector<TrackedPerson> people;
     for (const AlgoResult &result : *ctx->results)
     {
-        if (result.track_id < 0 || result.score < min_person_score || !matches_label(result.label, person_labels))
+        if (result.track_id < 0 || result.score < min_person_score || !matches_label(result.label, state.person_labels))
             continue;
         PersonEvidence &evidence = state.people[result.track_id];
         evidence.last_seen_ms = now_ms;
@@ -142,7 +173,7 @@ static void logic_ppe_compliance(ChannelContext *ctx)
             continue;
         for (int type = 0; type < VIOLATION_TYPE_COUNT; ++type)
         {
-            if (!enabled[type] || !matches_label(result.label, violation_labels[type]))
+            if (!enabled[type] || !matches_label(result.label, state.violation_labels[type]))
                 continue;
             const int person_index = unique_person_for_box(result.box, people);
             if (person_index >= 0 && people[person_index].detection->frame_id == result.frame_id)

@@ -49,7 +49,7 @@
               "enabled": true,
               "connection_id": "connection_1",
               "contract_id": "global_crane_safety_controller.http_alarm",
-              "contract_revision": "102104fa46d30f7dbbb1ff66a572a11ef7139a61ffab1d30715c3127778a832f",
+              "contract_revision": "53cb6124a1f3b1352cb051797c9a36a681238af442e4a6813a533ac3892036ce",
               "media": [
                 "annotated_image",
                 "raw_image"

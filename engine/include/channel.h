@@ -209,11 +209,7 @@ struct ChannelContext
     {
         if (!inference_valid || !infer_enabled)
             return nullptr;
-        if (results)
-            for (const auto &result : *results)
-                if (!result.boxMask.empty() && (model_id.empty() || result.model_id == model_id))
-                    return &result;
-        return nullptr;
+        return vision::find_segmentation_result(results, model_id);
     }
 
     /** @brief 取得深度模型的结果，用来判断画面中某个位置的远近。
@@ -234,11 +230,7 @@ struct ChannelContext
     {
         if (!inference_valid || !infer_enabled)
             return nullptr;
-        if (results)
-            for (const auto &result : *results)
-                if (result.is_depth() && (model_id.empty() || result.model_id == model_id))
-                    return &result;
-        return nullptr;
+        return vision::find_depth_result(results, model_id);
     }
 
     /* ---- 当前通道设置，只能读取，不要修改 ---- */
@@ -311,6 +303,20 @@ struct ChannelContext
      * @endcode
      */
     std::string param_json(const char *key) const;
+
+    /** @brief 严格读取参数；缺失或类型不符返回 false 且不修改 out。 */
+    bool read_param_float(const char *key, float *out) const;
+    bool read_param_int(const char *key, int64_t *out) const;
+    bool read_param_bool(const char *key, bool *out) const;
+    bool read_param_string(const char *key, std::string *out) const;
+    bool read_param_json(const char *key, std::string *out) const;
+
+    /** @brief 读取参数；缺失或类型不符时返回调用方指定的 fallback。 */
+    float param_float(const char *key, float fallback) const;
+    int64_t param_int(const char *key, int64_t fallback) const;
+    bool param_bool(const char *key, bool fallback) const;
+    std::string param_string(const char *key, const std::string &fallback) const;
+    std::string param_json(const char *key, const std::string &fallback) const;
 
     /* ---- 提供给全局逻辑读取的数据 ----
      * 在 logic.json 的 outputs 中声明名称和类型；需要持续提供的数据每次处理都要填写。 */
@@ -482,6 +488,9 @@ struct ChannelContext
      */
     TargetQueryResult query_targets(const TargetQuery &query = TargetQuery()) const;
 
+    /** @brief 筛选匹配目标并写入调用方复用的 matches（先清空再填充），避免重复遍历。 */
+    TargetQueryResult query_targets(const TargetQuery &query, std::vector<const AlgoResult *> &matches) const;
+
     /* 网页上为本通道画出的关注区域（ROI）。可以按编号或名称查找，边界点的位置按 640×640 填写。 */
 
     /** @brief 查看这个通道在网页上配置了几个关注区域（ROI），方便逐个处理。
@@ -587,7 +596,7 @@ struct ChannelContext
  * }
  * @endcode
  */
-int roi_contains(const ChannelContext *ctx, const cv::Rect &box, int idx);
+int roi_contains(const ChannelContext *ctx, const cv::Rect &box, int idx, TargetAnchor anchor = TargetAnchor::Center);
 
 /** @brief 把网页区域名称换成编号，给 query_targets() 或 roi_contains() 使用。
  * @param ctx 程序传入的当前通道信息。

@@ -1,5 +1,6 @@
 #include "yolo26depth.h"
 #include "vision/inference/npu_execution.h"
+#include "vision/models/zip-depth/depth_resize.h"
 
 #include <algorithm>
 #include <chrono>
@@ -155,13 +156,7 @@ void Yolo26Depth::init_input_memory()
 
 cv::Mat Yolo26Depth::acquire_output()
 {
-    for (auto &slot : output_pool_)
-        if (slot.u && CV_XADD(&slot.u->refcount, 0) == 1)
-            return slot;
-    cv::Mat output(output_height_, output_width_, CV_32FC1);
-    if (output_pool_.size() < 4)
-        output_pool_.push_back(output);
-    return output;
+    return zip_depth::acquire_depth_output(output_pool_, output_width_, output_height_);
 }
 
 bool Yolo26Depth::run(std::vector<AlgoResult> &results, ModelPerfStat *perf, float preprocess_ms)

@@ -73,7 +73,7 @@ export default function DatasetPage() {
     if (!app) return
     let disposed = false, active = false
     const refresh = async () => {
-      if (active || actionPending.current) return
+      if (active || actionPending.current || document.visibilityState === 'hidden') return
       active = true
       const revision = statusRevision.current
       try {
@@ -84,8 +84,10 @@ export default function DatasetPage() {
       } finally {active = false}
     }
     void refresh()
-    const timer = window.setInterval(refresh, 1000)
-    return () => {disposed = true; window.clearInterval(timer)}
+    const timer = window.setInterval(() => void refresh(), 1000)
+    const visible = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', visible)
+    return () => {disposed = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', visible)}
   }, [app])
   useEffect(() => {
     if (!status) return

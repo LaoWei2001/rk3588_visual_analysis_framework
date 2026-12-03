@@ -1,5 +1,7 @@
 #include "yolopose.h"
 #include "detection_order.h"
+#include "rknn_query_utils.h"
+#include "rknn_zero_copy_input.h"
 #include "vision/inference/npu_execution.h"
 #include <algorithm>
 #include <chrono>
@@ -57,21 +59,7 @@ YoloPose::~YoloPose()
 
 void YoloPose::init_rknn(const std::string &model_path, int core_mask)
 {
-    int ret = rknn_init(&ctx_, (void *)model_path.c_str(), 0, 0, NULL);
-    if (ret < 0)
-    {
-        throw std::runtime_error("RKNN init failed for YoloPose");
-    }
-    ret = rknn_set_core_mask(ctx_, (rknn_core_mask)core_mask);
-    npu_core_mask_ = ret < 0 ? 0 : core_mask;
-    if (ret < 0)
-    {
-        printf("[YoloPose] warn: set core mask failed, fallback single core\n");
-    }
-    else
-    {
-        printf("[YoloPose] use core mask 0x%x\n", core_mask);
-    }
+    model_io::init_rknn_context(model_path, core_mask, "YoloPose", ctx_, npu_core_mask_);
 }
 
 void YoloPose::query_model_info()
@@ -79,7 +67,6 @@ void YoloPose::query_model_info()
     rknn_input_output_num io_num{};
     if (rknn_query(ctx_, RKNN_QUERY_IN_OUT_NUM, &io_num, sizeof(io_num)) < 0)
         throw std::runtime_error("YoloPose failed to query input/output count");
-    io_num_in_ = io_num.n_input;
     io_num_out_ = io_num.n_output;
 
     memset(&in_attr_, 0, sizeof(in_attr_));
@@ -115,9 +102,9 @@ void YoloPose::query_model_info()
         printf("] elements=%u fmt=%d\n", attr.n_elems, static_cast<int>(attr.fmt));
     }
     configure_pose_layout();
-    printf("[YoloPose] model %dx%d, inputs=%d, outputs=%d, keypoints=%d, candidates=%d, "
+    printf("[YoloPose] model %dx%d, outputs=%d, keypoints=%d, candidates=%d, "
            "kpt_output=%d, layout=%s\n",
-           model_w_, model_h_, io_num_in_, io_num_out_, keypoint_count_, total_grid_points_, keypoint_output_index_,
+           model_w_, model_h_, io_num_out_, keypoint_count_, total_grid_points_, keypoint_output_index_,
            keypoints_channels_first_ ? "channels_first" : "candidates_first");
 
     /* 预分配热路径缓存 */
@@ -276,87 +263,19 @@ float YoloPose::keypoint_value(const rknn_output &output, const rknn_tensor_attr
 
 bool YoloPose::init_zero_copy_input()
 {
-    zero_copy_input_enabled_ = false;
-    in_copy_size_ = static_cast<uint32_t>(model_w_ * model_h_ * 3);
-
-    uint32_t alloc_size = in_copy_size_;
-    if (in_attr_.size_with_stride > alloc_size)
-    {
-        alloc_size = in_attr_.size_with_stride;
-    }
-
-    in_mem_ = rknn_create_mem(ctx_, alloc_size);
-    if (!in_mem_ || !in_mem_->virt_addr)
-    {
-        in_mem_ = nullptr;
-        printf("[YoloPose] zero-copy input disabled: rknn_create_mem failed\n");
-        return false;
-    }
-
-    in_io_attr_ = in_attr_;
-    in_io_attr_.index = 0;
-    in_io_attr_.type = RKNN_TENSOR_UINT8;
-    in_io_attr_.fmt = RKNN_TENSOR_NHWC;
-    in_io_attr_.pass_through = 0;
-    in_io_attr_.h_stride = 0;
-
-    int ret = rknn_set_io_mem(ctx_, in_mem_, &in_io_attr_);
-    if (ret < 0)
-    {
-        printf("[YoloPose] zero-copy input disabled: rknn_set_io_mem failed(%d)\n", ret);
-        rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        return false;
-    }
-
-    zero_copy_input_enabled_ = true;
-    printf("[YoloPose] zero-copy input enabled, mem=%u bytes, fd=%d\n", alloc_size, in_mem_->fd);
-
-    im_handle_param_t rga_dst_param{};
-    rga_dst_param.width = static_cast<uint32_t>(model_w_);
-    rga_dst_param.height = static_cast<uint32_t>(model_h_);
-    rga_dst_param.format = RK_FORMAT_RGB_888;
-    input_rga_handle_ = static_cast<int>(importbuffer_fd(in_mem_->fd, &rga_dst_param));
-    if (input_rga_handle_ == 0)
-        printf("[YoloPose] Warning: RGA dst handle cache failed, will import per-frame\n");
-    else
-        printf("[YoloPose] RGA dst handle cached (handle=%d)\n", input_rga_handle_);
-
-    return true;
+    zero_copy_input_enabled_ = model_io::init_zero_copy_rgb_input(
+        ctx_, in_attr_, model_w_, model_h_, "YoloPose", in_mem_, input_rga_handle_, &in_copy_size_);
+    return zero_copy_input_enabled_;
 }
 
 cv::Mat YoloPose::preprocess(cv::Mat &img, YoloPoseLetterBoxInfo &lb)
 {
-    int img_w = img.cols;
-    int img_h = img.rows;
-    float scale = std::min((float)model_w_ / img_w, (float)model_h_ / img_h);
-    int new_w = std::round(img_w * scale);
-    int new_h = std::round(img_h * scale);
-    int pad_w = model_w_ - new_w;
-    int pad_h = model_h_ - new_h;
-
-    lb.scale = scale;
-    lb.x_pad = pad_w / 2.0f;
-    lb.y_pad = pad_h / 2.0f;
-
-    cv::Mat resized;
-    cv::resize(img, resized, cv::Size(new_w, new_h));
-
-    cv::Mat canvas(model_h_, model_w_, CV_8UC3, cv::Scalar(114, 114, 114));
-    // The top-left corner is where we copy to. We must use integer conversion.
-    int top = std::round(lb.y_pad);
-    int left = std::round(lb.x_pad);
-    // Be very careful that left and top correspond exactly to the substracted padding!
-    // If integer truncation makes them off by 0.5 pixels it's fine, but lb.x_pad should be exact
-
-    // In yolo logic, it uses: lb.dw = (model_w_ - nw) / 2;
-    lb.x_pad = (model_w_ - new_w) / 2;
-    lb.y_pad = (model_h_ - new_h) / 2;
-    left = lb.x_pad;
-    top = lb.y_pad;
-
-    resized.copyTo(canvas(cv::Rect(left, top, new_w, new_h)));
-    cv::cvtColor(canvas, canvas, cv::COLOR_BGR2RGB);
+    LetterBoxInfo info;
+    cv::Mat canvas;
+    letterbox_bgr_to_rgb(img, model_w_, model_h_, cv::Scalar(114, 114, 114), true, info, canvas);
+    lb.scale = info.ratio;
+    lb.x_pad = static_cast<float>(info.dw);
+    lb.y_pad = static_cast<float>(info.dh);
     return canvas;
 }
 

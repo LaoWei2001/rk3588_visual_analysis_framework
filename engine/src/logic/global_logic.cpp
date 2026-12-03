@@ -56,37 +56,6 @@ static std::vector<GlobalLogicThread *> g_threads;
 static std::mutex g_threads_mtx;
 static constexpr int GLOBAL_LOGIC_MIN_DISPATCH_INTERVAL_MS = 5;
 
-/*======================== GlobalContext 参数访问 ========================*/
-bool GlobalContext::has_param(const char *key) const
-{
-    return logic_parameters && logic_parameters->has(key);
-}
-
-float GlobalContext::param_float(const char *key) const
-{
-    return logic_parameters ? logic_parameters->get_float(key) : 0.0f;
-}
-
-int64_t GlobalContext::param_int(const char *key) const
-{
-    return logic_parameters ? logic_parameters->get_int(key) : 0;
-}
-
-bool GlobalContext::param_bool(const char *key) const
-{
-    return logic_parameters ? logic_parameters->get_bool(key) : false;
-}
-
-std::string GlobalContext::param_string(const char *key) const
-{
-    return logic_parameters ? logic_parameters->get_string(key) : std::string();
-}
-
-std::string GlobalContext::param_json(const char *key) const
-{
-    return logic_parameters ? logic_parameters->get_json(key) : std::string();
-}
-
 void GlobalContext::set_channel_draw_commands(int channel_id, const std::vector<DrawCommand> &commands) const
 {
     if (config)

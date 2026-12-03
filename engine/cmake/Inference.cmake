@@ -3,9 +3,6 @@ add_library(vision_inference STATIC
     src/vision/inference/frame_executor.cpp
     src/vision/inference/image_session.cpp
     src/vision/models/model_registry.cpp
-    src/media/display/result_renderer.cpp
-    src/media/display/mask_blend.cpp
-    src/media/display/text_overlay.cpp
     src/pipeline/frame_transform.cpp
     src/pipeline/image_convert.cpp
     src/vision/inference/inference_result_mapping.cpp
@@ -23,7 +20,8 @@ add_library(vision_inference STATIC
 target_compile_features(vision_inference PUBLIC cxx_std_14)
 target_include_directories(vision_inference PUBLIC ${PROJECT_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS}
     PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(vision_inference PUBLIC Vision::ModelInspection ${OpenCV_LIBS} Threads::Threads PRIVATE rga rknnrt_vendor)
+target_link_libraries(vision_inference PUBLIC Vision::Rendering Vision::ModelInspection ${OpenCV_LIBS} Threads::Threads
+    PRIVATE rga rknnrt_vendor)
 
 add_library(Vision::Inference ALIAS vision_inference)
 

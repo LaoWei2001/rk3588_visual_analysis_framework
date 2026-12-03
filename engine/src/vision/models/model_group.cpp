@@ -7,6 +7,21 @@
 
 #include "detection_geometry.h"
 #include "result_masks.h"
+#include <opencv2/imgproc.hpp>
+
+namespace
+{
+float result_iou(const AlgoResult &a, const AlgoResult &b)
+{
+    if (!a.has_obb || !b.has_obb)
+        return compute_iou(a.box, b.box);
+    std::vector<cv::Point2f> pa(a.obb_corners.begin(), a.obb_corners.end());
+    std::vector<cv::Point2f> pb(b.obb_corners.begin(), b.obb_corners.end()), intersection;
+    const float area = cv::intersectConvexConvex(pa, pb, intersection);
+    const double total = std::abs(cv::contourArea(pa)) + std::abs(cv::contourArea(pb)) - area;
+    return total > 0 ? area / total : 0;
+}
+} // namespace
 
 ModelGroup::ModelGroup(std::vector<Entry> entries) : entries_(std::move(entries))
 {
@@ -27,16 +42,17 @@ void ModelGroup::nms_inplace(std::vector<AlgoResult> &results, float threshold)
     std::sort(results.begin(), results.end(),
               [](const AlgoResult &a, const AlgoResult &b) { return a.score > b.score; });
     std::vector<AlgoResult> kept;
+    kept.reserve(results.size());
     std::vector<unsigned char> removed(results.size(), 0);
     for (size_t i = 0; i < results.size(); ++i)
     {
         if (removed[i])
             continue;
-        kept.push_back(results[i]);
+        kept.push_back(std::move(results[i]));
         for (size_t j = i + 1; j < results.size(); ++j)
         {
-            if (!results[i].is_depth() && !results[j].is_depth() && !removed[j] &&
-                results[i].class_id == results[j].class_id && compute_iou(results[i].box, results[j].box) > threshold)
+            if (!kept.back().is_depth() && !results[j].is_depth() && !removed[j] &&
+                kept.back().class_id == results[j].class_id && result_iou(kept.back(), results[j]) > threshold)
                 removed[j] = 1;
         }
     }

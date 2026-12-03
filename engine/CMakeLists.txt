@@ -11,6 +11,7 @@ option(VISION_INFERENCE_ONLY "Build inference tools without a business workspace
 option(VISION_BUILD_APPLICATION "Build the configured business application and its tests" ON)
 include(cmake/Dependencies.cmake)
 include(cmake/SDK.cmake)
+include(cmake/Rendering.cmake)
 include(cmake/Network.cmake)
 include(cmake/ModelInspection.cmake)
 include(cmake/Inference.cmake)

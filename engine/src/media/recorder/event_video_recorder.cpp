@@ -6,6 +6,7 @@
 #include "media/display/display.h"
 #include "media/display/display_render.h"
 #include "pipeline/frame_transform.h"
+#include "pipeline/image_convert.h"
 #include "vision/inference/inference_engine.h"
 
 #include <gst/gst.h>
@@ -47,6 +48,7 @@ struct RawFrame
     bool depth_background = false;
     InferenceRoiConfig inference_roi;
     std::vector<RoiZone> rois;
+    std::shared_ptr<const ChannelPublicationMedia> media;
     std::vector<AlgoResult> results;
     std::vector<DrawCommand> commands;
 };
@@ -84,6 +86,7 @@ static std::map<std::string, VideoEvent> g_active;
 /* channel:event_type -> 最近事件ID，仅用于5秒合并事件的 post 窗口延长。 */
 static std::map<std::string, std::string> g_latest_by_key;
 static std::queue<RawFrame> g_raw_queues[MAX_CHANNEL_NUM];
+static std::vector<RawFrame> g_raw_pool;
 static std::queue<VideoEvent> g_video_jobs;
 static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
@@ -120,107 +123,58 @@ static std::string key_for(int channel_id, const std::string &type)
     return std::to_string(channel_id) + ":" + type;
 }
 
-static size_t raw_size(int format, int stride_w, int stride_h)
-{
-    if (format == RK_FORMAT_YCbCr_420_SP || format == RK_FORMAT_YCrCb_420_SP)
-        return static_cast<size_t>(stride_w) * stride_h * 3 / 2;
-    if (format == RK_FORMAT_BGR_888 || format == RK_FORMAT_RGB_888)
-        return static_cast<size_t>(stride_w) * stride_h * 3;
-    return 0;
-}
-
-static bool raw_to_bgr(const RawFrame &raw, cv::Mat &bgr)
+static bool raw_to_bgr(const RawFrame &raw, cv::Mat &bgr, int target_w = 0, int target_h = 0)
 {
     if (raw.bytes.empty() || raw.width <= 0 || raw.height <= 0)
         return false;
-    const int aligned_w = (raw.width + 15) & ~15;
-    cv::Mat staging(raw.height, aligned_w, CV_8UC3);
-    RgaImage src_img{static_cast<RgaSURF_FORMAT>(raw.format),      raw.width, raw.height, raw.stride_w, raw.stride_h, 0,
+    const int dst_w = target_w > 0 ? target_w : raw.width;
+    const int dst_h = target_h > 0 ? target_h : raw.height;
+    const int aligned_w = (dst_w + 15) & ~15;
+    thread_local cv::Mat staging;
+    if (staging.cols != aligned_w || staging.rows != dst_h || staging.type() != CV_8UC3)
+        staging.create(dst_h, aligned_w, CV_8UC3);
+    RgaImage src_img{static_cast<RgaSURF_FORMAT>(raw.format), raw.width, raw.height, raw.stride_w, raw.stride_h, 0,
                      const_cast<unsigned char *>(raw.bytes.data())};
-    RgaImage dst_img{RK_FORMAT_BGR_888, raw.width, raw.height, aligned_w, raw.height, 0, staging.data};
+    RgaImage dst_img{RK_FORMAT_BGR_888, dst_w, dst_h, aligned_w, dst_h, 0, staging.data};
     if (rga_convert_resize(raw.channel_id, src_img, dst_img))
     {
-        bgr = staging(cv::Rect(0, 0, raw.width, raw.height));
+        bgr = staging(cv::Rect(0, 0, dst_w, dst_h));
         return true;
     }
-
-    /* RGA 在不支持的板卡/格式上失败时保留软件回退。 */
-    if (raw.format == RK_FORMAT_YCbCr_420_SP || raw.format == RK_FORMAT_YCrCb_420_SP)
-    {
-        cv::Mat yuv(raw.stride_h * 3 / 2, raw.stride_w, CV_8UC1, const_cast<unsigned char *>(raw.bytes.data()));
-        cv::Mat full;
-        cv::cvtColor(yuv, full, raw.format == RK_FORMAT_YCbCr_420_SP ? cv::COLOR_YUV2BGR_NV12 : cv::COLOR_YUV2BGR_NV21);
-        bgr = full(cv::Rect(0, 0, raw.width, raw.height));
-        return true;
-    }
-    if (raw.format == RK_FORMAT_BGR_888 || raw.format == RK_FORMAT_RGB_888)
-    {
-        cv::Mat full(raw.stride_h, raw.stride_w, CV_8UC3, const_cast<unsigned char *>(raw.bytes.data()));
-        cv::Mat visible = full(cv::Rect(0, 0, raw.width, raw.height));
-        if (raw.format == RK_FORMAT_RGB_888)
-            cv::cvtColor(visible, bgr, cv::COLOR_RGB2BGR);
-        else
-            bgr = visible;
-        return true;
-    }
-    return false;
+    if (!convert_raw_to_bgr(raw.bytes.data(), raw.width, raw.height, raw.stride_w, raw.stride_h, raw.format, bgr))
+        return false;
+    if (bgr.cols != dst_w || bgr.rows != dst_h)
+        cv::resize(bgr, bgr, cv::Size(dst_w, dst_h));
+    return true;
 }
 
 static void render_video_overlays(const RawFrame &raw, cv::Mat &bgr)
 {
     if (raw.overlay_mode == EVENT_VIDEO_OVERLAY_NONE || !g_pCtrl || bgr.empty())
         return;
-
-    if (raw.overlay_mode == EVENT_VIDEO_OVERLAY_DISPLAY)
-    {
-        const int output_width = tile_width(raw.channel_id);
-        const int output_height = tile_height(raw.channel_id);
-        if (output_width <= 0 || output_height <= 0)
-            return;
-        if (bgr.cols != output_width || bgr.rows != output_height)
-            cv::resize(bgr, bgr, cv::Size(output_width, output_height));
-        vision::OverlayOptions params;
-        params.chnId = raw.channel_id;
-        params.inputW = raw.input_w;
-        params.inputH = raw.input_h;
-        if (params.inputW <= 0 || params.inputH <= 0)
-            return;
-        params.disp_fps = raw.disp_fps;
-        params.infer_fps = inference_get_infer_fps(raw.channel_id);
-        params.result_frame_id = raw.result_frame_id;
-        /* 视频自动复用实时画面的绘制层，并保留 VIDEO 专用绘制能力。 */
-        params.target_mask = static_cast<uint8_t>(DrawCommand::DISPLAY | DrawCommand::VIDEO);
-        params.show_fps = 0;
-        params.show_system_overlays = true;
-        params.show_custom_overlays = true;
-        params.depth_background = raw.depth_background;
-        params.inference_roi = raw.inference_roi.has_roi() ? &raw.inference_roi : nullptr;
-        params.roi_zones = &raw.rois;
-        params.results = &raw.results;
-        params.draw_cmds = &raw.commands;
-        render_runtime_overlays(bgr, params);
-
+    if (raw.input_w <= 0 || raw.input_h <= 0)
         return;
-    }
 
+    const bool display_mode = raw.overlay_mode == EVENT_VIDEO_OVERLAY_DISPLAY;
     vision::OverlayOptions params;
     params.chnId = raw.channel_id;
     params.inputW = raw.input_w;
     params.inputH = raw.input_h;
-    if (params.inputW <= 0 || params.inputH <= 0)
-        return;
     params.disp_fps = raw.disp_fps;
     params.infer_fps = inference_get_infer_fps(raw.channel_id);
     params.result_frame_id = raw.result_frame_id;
+    /* DISPLAY 模式复用实时画面的绘制层，同时保留 VIDEO 专用绘制能力。 */
+    params.target_mask = display_mode
+                             ? static_cast<uint8_t>(DrawCommand::DISPLAY | DrawCommand::VIDEO)
+                             : DrawCommand::VIDEO;
     params.show_fps = 0;
-    params.target_mask = DrawCommand::VIDEO;
-    params.show_system_overlays = raw.overlay_mode == EVENT_VIDEO_OVERLAY_ALL;
+    params.show_system_overlays = display_mode || raw.overlay_mode == EVENT_VIDEO_OVERLAY_ALL;
     params.show_custom_overlays = true;
     params.depth_background = raw.depth_background;
     params.inference_roi = raw.inference_roi.has_roi() ? &raw.inference_roi : nullptr;
     params.roi_zones = &raw.rois;
-    params.results = &raw.results;
-    params.draw_cmds = &raw.commands;
+    params.results = raw.media ? &raw.media->results : &raw.results;
+    params.draw_cmds = (raw.media && raw.commands.empty()) ? &raw.media->commands : &raw.commands;
     render_runtime_overlays(bgr, params);
 }
 
@@ -594,8 +548,11 @@ static void *worker_main(void *)
         if (have_raw)
         {
             process_raw(raw);
+            raw.media.reset();
             pthread_mutex_lock(&g_mtx);
             g_channel_busy[raw_channel] = false;
+            if (g_raw_pool.size() < MAX_CHANNEL_NUM * 2U)
+                g_raw_pool.push_back(std::move(raw));
             pthread_cond_broadcast(&g_cv);
             pthread_mutex_unlock(&g_mtx);
         }
@@ -641,7 +598,7 @@ void event_video_recorder_push_source_frame(int channel_id, const void *data, in
 {
     if (!data || !app_ctrl_has_channel(channel_id))
         return;
-    const size_t bytes = raw_size(format, stride_w, stride_h);
+    const size_t bytes = raw_frame_byte_size(format, stride_w, stride_h);
     if (bytes == 0)
         return;
     const uint64_t now = now_ms();
@@ -667,6 +624,11 @@ void event_video_recorder_push_source_frame(int channel_id, const void *data, in
         raw = std::move(channel_queue.front());
         channel_queue.pop();
     }
+    else if (!g_raw_pool.empty())
+    {
+        raw = std::move(g_raw_pool.back());
+        g_raw_pool.pop_back();
+    }
     pthread_mutex_unlock(&g_mtx);
 
     raw.channel_id = channel_id;
@@ -681,6 +643,7 @@ void event_video_recorder_push_source_frame(int channel_id, const void *data, in
     raw.bytes.resize(bytes);
     memcpy(raw.bytes.data(), data, bytes);
     raw.rois.clear();
+    raw.media.reset();
     raw.results.clear();
     raw.commands.clear();
     raw.input_w = raw.input_h = 0;
@@ -700,12 +663,24 @@ void event_video_recorder_push_source_frame(int channel_id, const void *data, in
         if (channel && channel->inference_roi.has_roi())
             raw.inference_roi = channel->inference_roi;
 
-        /* 在源帧入队时原子复制同一时刻的检测结果和逻辑绘制指令。 */
+        /* 在源帧入队时原子快照同一时刻的检测结果和逻辑绘制指令。 */
         pthread_mutex_lock(&g_pCtrl->chn_mtx[channel_id]);
         const ChannelState &state = g_pCtrl->channels_state[channel_id];
-        raw.results = state.last_results;
-        raw.commands = state.draw_cmds;
-        state.append_global_draw_commands(&raw.commands);
+        raw.media = state.published_media;
+        if (raw.media)
+        {
+            if (!state.global_draw_cmds_by_owner.empty())
+            {
+                raw.commands = raw.media->commands;
+                state.append_global_draw_commands(&raw.commands);
+            }
+        }
+        else
+        {
+            raw.results = state.last_results;
+            raw.commands = state.draw_cmds;
+            state.append_global_draw_commands(&raw.commands);
+        }
         raw.disp_fps = state.preview_rate.value();
         raw.result_frame_id = state.published_frame_seq;
         pthread_mutex_unlock(&g_pCtrl->chn_mtx[channel_id]);

@@ -31,7 +31,8 @@ struct EventIdentity
 };
 
 static EventReportResult report_event_impl(ChannelContext *ctx, const EventRequest &input,
-                                           const CompositeImage *composite_image, const EventIdentity &identity)
+                                           CompositeImage *composite_image, const EventIdentity &identity,
+                                           cJSON *preparsed_policy = nullptr)
 {
     auto result = [](EventReportStatus status, const std::string &event_id, const std::string &detail) {
         EventReportResult value;
@@ -42,9 +43,12 @@ static EventReportResult report_event_impl(ChannelContext *ctx, const EventReque
     };
 
     if (!ctx || !ctx->config || input.event_type.empty())
+    {
+        cJSON_Delete(preparsed_policy);
         return result(EventReportStatus::INVALID_REQUEST, "", "ctx/config is null or event type is empty");
+    }
     const ChannelConfig &cfg = *ctx->config;
-    cJSON *policy = parse_object_or_empty(cfg.report_policy_json);
+    cJSON *policy = preparsed_policy ? preparsed_policy : parse_object_or_empty(cfg.report_policy_json);
     if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(policy, "enabled")))
     {
         cJSON_Delete(policy);
@@ -128,9 +132,8 @@ static EventReportResult report_event_impl(ChannelContext *ctx, const EventReque
     cJSON_AddNumberToObject(event, "trigger_unix_ms", (double)ctx->unix_ms);
     cJSON_AddNumberToObject(event, "last_trigger_unix_ms", (double)ctx->unix_ms);
     cJSON_AddNumberToObject(event, "trigger_count", 1);
-    ChannelContext snapshot_clock{};
-    snapshot_clock.unix_ms = identity.snapshot_unix_ms != 0 ? identity.snapshot_unix_ms : ctx->unix_ms;
-    const std::string snap_time = snapshot_clock.time_str();
+    const std::string snap_time =
+        VisionContextAccess::format_unix_ms(identity.snapshot_unix_ms != 0 ? identity.snapshot_unix_ms : ctx->unix_ms);
     cJSON_AddStringToObject(event, "snap_time", snap_time.c_str());
     cJSON_AddStringToObject(event, "end_time", snap_time.c_str());
     cJSON_AddItemToObject(event, "merged_triggers", cJSON_CreateArray());
@@ -234,7 +237,7 @@ static EventReportResult report_event_impl(ChannelContext *ctx, const EventReque
                 job.composite_height = composite_image->height;
                 job.composite_rows = composite_image->rows;
                 job.composite_cols = composite_image->cols;
-                job.panes = composite_image->panes;
+                job.panes = std::move(composite_image->panes);
             }
             else
             {
@@ -350,12 +353,22 @@ EventReportResult RuntimeEventSink::report(GlobalContext &context, const EventRe
         return invalid("global event runtime config is not available");
 
     cJSON *policy = parse_object_or_empty(gctx->config->report_policy_json);
+    if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(policy, "enabled")))
+    {
+        cJSON_Delete(policy);
+        EventReportResult disabled;
+        disabled.status = EventReportStatus::DISABLED;
+        disabled.detail = "report policy is disabled";
+        return disabled;
+    }
     ImageSelectionPolicy image_selection;
     std::string image_selection_error;
     const bool image_selection_valid = parse_image_selection(policy, &image_selection, &image_selection_error);
-    cJSON_Delete(policy);
     if (!image_selection_valid)
+    {
+        cJSON_Delete(policy);
         return invalid(image_selection_error);
+    }
 
     CompositeImage composite;
 
@@ -412,10 +425,10 @@ EventReportResult RuntimeEventSink::report(GlobalContext &context, const EventRe
         pane.publication_seq = snapshot.logic.publication_seq;
         pane.frame_id = snapshot.logic.frame_seq;
         pane.frame_unix_ms = snapshot.logic.frame_unix_ms;
-        pane.frame = snapshot.frame;
-        pane.results = snapshot.results;
-        pane.rois = snapshot.rois;
-        pane.commands = snapshot.draw_cmds;
+        pane.frame = std::move(snapshot.frame);
+        pane.results = std::move(snapshot.results);
+        pane.rois = std::move(snapshot.rois);
+        pane.commands = std::move(snapshot.draw_cmds);
         const ChannelConfig *channel = app_ctrl_runtime_channel_config(runtime, channel_id);
         if (channel && channel->inference_roi.has_roi())
             pane.inference_roi = channel->inference_roi;
@@ -441,7 +454,6 @@ EventReportResult RuntimeEventSink::report(GlobalContext &context, const EventRe
 
     /* 全局事件直接使用全局节点的上报配置，不借用任意通道充当事件身份。 */
     ChannelConfig report_config;
-    report_config.report_policy_json = gctx->config->report_policy_json;
     report_config.event_video = gctx->config->event_video;
 
     ChannelContext ctx{};
@@ -464,7 +476,7 @@ EventReportResult RuntimeEventSink::report(GlobalContext &context, const EventRe
     identity.video_source_channel_id = gctx->config->media_source_channel_id;
     for (const ImageJob::Pane &pane : composite.panes)
         identity.snapshot_unix_ms = std::max(identity.snapshot_unix_ms, pane.frame_unix_ms);
-    return report_event_impl(&ctx, request, &composite, identity);
+    return report_event_impl(&ctx, request, &composite, identity, policy);
 }
 } // namespace
 

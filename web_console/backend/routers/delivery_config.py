@@ -1,5 +1,6 @@
 """Application-scoped delivery connections, contract templates and request preview APIs."""
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -14,6 +15,8 @@ from fastapi import APIRouter, HTTPException
 
 from services.data_dir import data_dir, ensure_data_dir
 from services.app_paths import application_directory
+
+_CONTRACTS_MODULE_CACHE: Dict[str, Tuple[int, int, Any]] = {}
 
 
 APPS_ROOT = Path(os.environ.get("APPS_ROOT", "/opt/ai_apps"))
@@ -70,13 +73,19 @@ def _contracts_module(name: str):
     path = _app_dir(name) / "services" / "upload" / "contracts.py"
     if not path.is_file():
         raise HTTPException(status_code=500, detail="程序包缺少版本化契约加载器")
+    st = path.stat()
+    cache_key = str(path)
+    cached = _CONTRACTS_MODULE_CACHE.get(cache_key)
+    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
     safe_name = re.sub(r"[^A-Za-z0-9_]", "_", name)
-    module_name = f"app_contracts_{safe_name}_{path.stat().st_mtime_ns}"
+    module_name = f"app_contracts_{safe_name}_{st.st_mtime_ns}"
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise HTTPException(status_code=500, detail="无法加载程序包契约模块")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _CONTRACTS_MODULE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, module)
     return module
 
 
@@ -290,11 +299,10 @@ def _validated_contract(name: str, contract_id: str, body: Dict[str, Any]) -> Di
 
 @router.get("/apps/{name}/delivery-adapters")
 async def get_delivery_adapters(name: str):
-    return {"adapters": _catalog(name)}
+    return await asyncio.to_thread(lambda: {"adapters": _catalog(name)})
 
 
-@router.get("/apps/{name}/connections")
-async def get_connections(name: str):
+def _get_connections_sync(name: str) -> Dict[str, Any]:
     path = _connections_path(name)
     if not path.is_file():
         return {"connections": {}}
@@ -306,8 +314,12 @@ async def get_connections(name: str):
     return {"connections": connections if isinstance(connections, dict) else {}}
 
 
-@router.put("/apps/{name}/connections")
-async def save_connections(name: str, body: Dict[str, Any]):
+@router.get("/apps/{name}/connections")
+async def get_connections(name: str):
+    return await asyncio.to_thread(_get_connections_sync, name)
+
+
+def _save_connections_sync(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
     connections = body.get("connections")
     if not isinstance(connections, dict):
         raise HTTPException(status_code=400, detail="connections 必须是对象")
@@ -333,8 +345,12 @@ async def save_connections(name: str, body: Dict[str, Any]):
     return {"ok": True, "app": name}
 
 
-@router.get("/apps/{name}/report-contracts")
-async def get_report_contracts(name: str):
+@router.put("/apps/{name}/connections")
+async def save_connections(name: str, body: Dict[str, Any]):
+    return await asyncio.to_thread(_save_connections_sync, name, body)
+
+
+def _get_report_contracts_sync(name: str) -> Dict[str, Any]:
     active, _revisions = _resolved_contracts(name)
     package_ids = _package_contract_ids(name)
     contracts = []
@@ -347,8 +363,12 @@ async def get_report_contracts(name: str):
     return {"contracts": sorted(contracts, key=lambda item: str(item.get("id", "")))}
 
 
-@router.put("/apps/{name}/report-contracts/{contract_id}")
-async def save_report_contract(name: str, contract_id: str, body: Dict[str, Any]):
+@router.get("/apps/{name}/report-contracts")
+async def get_report_contracts(name: str):
+    return await asyncio.to_thread(_get_report_contracts_sync, name)
+
+
+def _save_report_contract_sync(name: str, contract_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     contract = _validated_contract(name, contract_id, body)
     # 先归档当前包模板和历史 custom 覆盖，保证已入队事件仍可按旧 revision 重放。
     _resolved_contracts(name)
@@ -374,8 +394,12 @@ async def save_report_contract(name: str, contract_id: str, body: Dict[str, Any]
     return {"ok": True, "contract": result}
 
 
-@router.delete("/apps/{name}/report-contracts/{contract_id}")
-async def delete_report_contract(name: str, contract_id: str):
+@router.put("/apps/{name}/report-contracts/{contract_id}")
+async def save_report_contract(name: str, contract_id: str, body: Dict[str, Any]):
+    return await asyncio.to_thread(_save_report_contract_sync, name, contract_id, body)
+
+
+def _delete_report_contract_sync(name: str, contract_id: str) -> Dict[str, Any]:
     if not _SAFE_ID.fullmatch(contract_id):
         raise HTTPException(status_code=400, detail="契约 ID 非法")
     path = _custom_contracts_dir(name) / f"{contract_id}.json"
@@ -385,8 +409,12 @@ async def delete_report_contract(name: str, contract_id: str):
     return {"ok": True}
 
 
-@router.post("/apps/{name}/delivery-preview")
-async def preview_or_test_delivery(name: str, body: Dict[str, Any]):
+@router.delete("/apps/{name}/report-contracts/{contract_id}")
+async def delete_report_contract(name: str, contract_id: str):
+    return await asyncio.to_thread(_delete_report_contract_sync, name, contract_id)
+
+
+def _preview_or_test_delivery_sync(name: str, body: Dict[str, Any]) -> Any:
     app_dir = _app_dir(name)
     delivery = body.get("delivery")
     if not isinstance(delivery, dict):
@@ -429,3 +457,8 @@ async def preview_or_test_delivery(name: str, body: Dict[str, Any]):
         return json.loads(completed.stdout)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail="投递工具返回了无效 JSON") from exc
+
+
+@router.post("/apps/{name}/delivery-preview")
+async def preview_or_test_delivery(name: str, body: Dict[str, Any]):
+    return await asyncio.to_thread(_preview_or_test_delivery_sync, name, body)

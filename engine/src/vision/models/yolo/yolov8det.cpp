@@ -1,14 +1,13 @@
 #include "yolov8det.h"
 #include "detection_order.h"
 #include "rknn_query_utils.h"
+#include "rknn_zero_copy_input.h"
 #include "vision/inference/npu_execution.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <rga/im2d.h>
-#include <set>
 
 YoloV8Det::YoloV8Det(const std::string &model_path, const std::string &label_path, int core_mask, float obj_thresh,
                      float nms_thresh, bool obb)
@@ -58,37 +57,12 @@ YoloV8Det::~YoloV8Det()
 
 void YoloV8Det::load_labels(const std::string &path)
 {
-    std::ifstream file(path);
-    if (!file.is_open())
-        throw std::runtime_error("cannot open labels: " + path);
-    std::string line;
-    while (std::getline(file, line))
-    {
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (!line.empty())
-            labels_.push_back(line);
-    }
-    file.close();
+    load_label_file(path, labels_, true);
 }
 
 void YoloV8Det::init_rknn(const std::string &model_path, int core_mask)
 {
-    int ret = rknn_init(&ctx_, (void *)model_path.c_str(), 0, 0, NULL);
-    if (ret < 0)
-    {
-        throw std::runtime_error("RKNN init failed");
-    }
-    ret = rknn_set_core_mask(ctx_, (rknn_core_mask)core_mask);
-    npu_core_mask_ = ret < 0 ? 0 : core_mask;
-    if (ret < 0)
-    {
-        printf("[YoloV8Det] warn: set core mask failed, fallback single core\n");
-    }
-    else
-    {
-        printf("[YoloV8Det] use core mask 0x%x\n", core_mask);
-    }
+    model_io::init_rknn_context(model_path, core_mask, "YoloV8Det", ctx_, npu_core_mask_);
 }
 
 void YoloV8Det::query_model_info()
@@ -167,81 +141,16 @@ void YoloV8Det::query_model_info()
 
 bool YoloV8Det::init_zero_copy_input()
 {
-    zero_copy_input_enabled_ = false;
-    in_copy_size_ = static_cast<uint32_t>(model_w_ * model_h_ * 3);
-
-    uint32_t alloc_size = in_copy_size_;
-    if (in_attr_.size_with_stride > alloc_size)
-    {
-        alloc_size = in_attr_.size_with_stride;
-    }
-
-    in_mem_ = rknn_create_mem(ctx_, alloc_size);
-    if (!in_mem_ || !in_mem_->virt_addr)
-    {
-        if (in_mem_)
-            rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        printf("[YoloV8Det] zero-copy input disabled: rknn_create_mem failed\n");
-        return false;
-    }
-
-    in_io_attr_ = in_attr_;
-    in_io_attr_.index = 0;
-    in_io_attr_.type = RKNN_TENSOR_UINT8;
-    in_io_attr_.fmt = RKNN_TENSOR_NHWC;
-    in_io_attr_.pass_through = 0;
-    in_io_attr_.h_stride = 0;
-
-    int ret = rknn_set_io_mem(ctx_, in_mem_, &in_io_attr_);
-    if (ret < 0)
-    {
-        printf("[YoloV8Det] zero-copy input disabled: rknn_set_io_mem failed(%d)\n", ret);
-        rknn_destroy_mem(ctx_, in_mem_);
-        in_mem_ = nullptr;
-        return false;
-    }
-
-    zero_copy_input_enabled_ = true;
-    printf("[YoloV8Det] zero-copy input enabled, mem=%u bytes, fd=%d\n", alloc_size, in_mem_->fd);
-
-    im_handle_param_t rga_dst_param{};
-    rga_dst_param.width = static_cast<uint32_t>(model_w_);
-    rga_dst_param.height = static_cast<uint32_t>(model_h_);
-    rga_dst_param.format = RK_FORMAT_RGB_888;
-    input_rga_handle_ = static_cast<int>(importbuffer_fd(in_mem_->fd, &rga_dst_param));
-    if (input_rga_handle_ == 0)
-        printf("[YoloV8Det] Warning: RGA dst handle cache failed, will import per-frame\n");
-    else
-        printf("[YoloV8Det] RGA dst handle cached (handle=%d)\n", input_rga_handle_);
-
-    return true;
+    zero_copy_input_enabled_ = model_io::init_zero_copy_rgb_input(
+        ctx_, in_attr_, model_w_, model_h_, "YoloV8Det", in_mem_, input_rga_handle_, &in_copy_size_);
+    return zero_copy_input_enabled_;
 }
 
 cv::Mat YoloV8Det::preprocess(cv::Mat &img, LetterBoxInfo &lb)
 {
-    if (img.cols == model_w_ && img.rows == model_h_)
-    {
-        lb.ratio = 1.0f;
-        lb.dw = 0;
-        lb.dh = 0;
-        cv::Mat rgb;
-        cv::cvtColor(img, rgb, cv::COLOR_BGR2RGB);
-        return rgb;
-    }
-
-    float r = std::min((float)model_w_ / img.cols, (float)model_h_ / img.rows);
-    int nw = (int)(img.cols * r), nh = (int)(img.rows * r);
-    lb.ratio = r;
-    lb.dw = (model_w_ - nw) / 2;
-    lb.dh = (model_h_ - nh) / 2;
-
-    cv::Mat resized;
-    cv::resize(img, resized, cv::Size(nw, nh));
-    cv::Mat canvas(model_h_, model_w_, CV_8UC3, cv::Scalar(114, 114, 114));
-    resized.copyTo(canvas(cv::Rect(lb.dw, lb.dh, nw, nh)));
-    cv::cvtColor(canvas, canvas, cv::COLOR_BGR2RGB);
-    return canvas;
+    cv::Mat rgb;
+    letterbox_bgr_to_rgb(img, model_w_, model_h_, cv::Scalar(114, 114, 114), false, lb, rgb);
+    return rgb;
 }
 
 void YoloV8Det::compute_dfl(float *tensor, int dfl_len, float *box)
@@ -271,23 +180,47 @@ int YoloV8Det::process_i8(int8_t *box_tensor, int32_t box_zp, float box_scale, i
     int validCount = 0;
     int grid_len = grid_h * grid_w;
 
-    // [Cache-Friendly Optimization]
-    // Sequential memory access across NCHW memory layout to avoid severe L1/L2 Cache-Thrashing
-    std::vector<int8_t> max_scores(grid_len, -128);
-    std::vector<int> max_class_ids(grid_len, -1);
+    static thread_local std::vector<int8_t> max_scores;
+    static thread_local std::vector<int> max_class_ids;
+    max_scores.assign(grid_len, -128);
+    max_class_ids.assign(grid_len, -1);
 
-    for (int c = 0; c < class_num; c++)
+    if (score_scale > 0.0f)
     {
-        const int8_t *class_scores = score_tensor + c * grid_len;
-        for (int k = 0; k < grid_len; k++)
+        const double raw = static_cast<double>(threshold) / static_cast<double>(score_scale) + static_cast<double>(score_zp);
+        int q_min = std::max(-128, static_cast<int>(std::floor(raw)));
+        while (q_min <= 127 && (static_cast<float>(q_min) - static_cast<float>(score_zp)) * score_scale < threshold)
+            ++q_min;
+        if (q_min > 127)
+            return 0;
+        const int8_t qnt_thresh = static_cast<int8_t>(q_min);
+        for (int c = 0; c < class_num; c++)
         {
-            // Compare in score space: a threshold above this tensor's INT8 range must
-            // reject every candidate, rather than overflow when narrowed to int8_t.
-            const float score = (static_cast<float>(class_scores[k]) - static_cast<float>(score_zp)) * score_scale;
-            if (score >= threshold && (max_class_ids[k] < 0 || class_scores[k] > max_scores[k]))
+            const int8_t *class_scores = score_tensor + c * grid_len;
+            for (int k = 0; k < grid_len; k++)
             {
-                max_scores[k] = class_scores[k];
-                max_class_ids[k] = c;
+                const int8_t s = class_scores[k];
+                if (s >= qnt_thresh && (max_class_ids[k] < 0 || s > max_scores[k]))
+                {
+                    max_scores[k] = s;
+                    max_class_ids[k] = c;
+                }
+            }
+        }
+    }
+    else
+    {
+        for (int c = 0; c < class_num; c++)
+        {
+            const int8_t *class_scores = score_tensor + c * grid_len;
+            for (int k = 0; k < grid_len; k++)
+            {
+                const float score = (static_cast<float>(class_scores[k]) - static_cast<float>(score_zp)) * score_scale;
+                if (score >= threshold && (max_class_ids[k] < 0 || class_scores[k] > max_scores[k]))
+                {
+                    max_scores[k] = class_scores[k];
+                    max_class_ids[k] = c;
+                }
             }
         }
     }
@@ -337,10 +270,10 @@ int YoloV8Det::process_fp32(float *box_tensor, float *score_tensor, int grid_h, 
     int validCount = 0;
     int grid_len = grid_h * grid_w;
 
-    // [Cache-Friendly Optimization]
-    // Sequential memory access across NCHW memory layout to avoid severe L1/L2 Cache-Thrashing
-    std::vector<float> max_scores(grid_len, -1.0f);
-    std::vector<int> max_class_ids(grid_len, -1);
+    static thread_local std::vector<float> max_scores;
+    static thread_local std::vector<int> max_class_ids;
+    max_scores.assign(grid_len, -1.0f);
+    max_class_ids.assign(grid_len, -1);
 
     for (int c = 0; c < class_num; c++)
     {
@@ -432,13 +365,18 @@ int YoloV8Det::post_process(rknn_output *outputs, LetterBoxInfo &lb, std::vector
 {
     if (obb_)
         return post_process_obb(outputs, lb, results);
-    std::vector<float> filterBoxes;
-    std::vector<float> objProbs;
-    std::vector<int> classId;
-    /* 预分配避免热路径多次扩容: 最大检测数 ~8400 (80²+40²+20²) */
-    filterBoxes.reserve(4096);
-    objProbs.reserve(1024);
-    classId.reserve(1024);
+    static thread_local std::vector<float> filterBoxes;
+    static thread_local std::vector<float> objProbs;
+    static thread_local std::vector<int> classId;
+    filterBoxes.clear();
+    objProbs.clear();
+    classId.clear();
+    if (filterBoxes.capacity() < 4096)
+    {
+        filterBoxes.reserve(4096);
+        objProbs.reserve(1024);
+        classId.reserve(1024);
+    }
 
     int stride_arr[] = {8, 16, 32};
     int dfl_len = out_attrs_[0].dims[1] / 4; // 动态计算DFL长度
@@ -481,21 +419,24 @@ int YoloV8Det::post_process(rknn_output *outputs, LetterBoxInfo &lb, std::vector
     if (validCount <= 0)
         return 0;
 
-    std::vector<int> indexArray(validCount);
+    static thread_local std::vector<int> indexArray;
+    indexArray.resize(validCount);
     for (int i = 0; i < validCount; i++)
         indexArray[i] = i;
     sort_detection_indices(objProbs, indexArray);
 
-    std::set<int> class_set;
+    static thread_local std::vector<unsigned char> class_used;
+    class_used.assign(num_classes_, 0);
     for (int i = 0; i < validCount; i++)
     {
-        if (indexArray[i] != -1)
-            class_set.insert(classId[indexArray[i]]);
+        const int idx = indexArray[i];
+        if (idx >= 0 && classId[idx] >= 0 && classId[idx] < num_classes_)
+            class_used[classId[idx]] = 1;
     }
-
-    for (auto c : class_set)
+    for (int c = 0; c < num_classes_; ++c)
     {
-        nms(validCount, filterBoxes, classId, indexArray, c, nms_thresh_);
+        if (class_used[c])
+            nms(validCount, filterBoxes, classId, indexArray, c, nms_thresh_);
     }
 
     for (int i = 0; i < validCount; i++)

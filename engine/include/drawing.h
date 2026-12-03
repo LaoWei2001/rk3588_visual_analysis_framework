@@ -9,11 +9,147 @@
 #pragma once
 
 #include <opencv2/core.hpp>
+#include <string>
 #include <types.h>
+#include <vector>
 
 struct ChannelContext;
 
-/*======================== 绘制辅助函数 ========================*/
+/*======================== 直接绘制到自有图像 (不依赖视频流与上下文) ========================*/
+/** @brief 直接在 CV_8UC3 图像上画矩形，使用该图像自身的像素坐标。 */
+void draw_rect(cv::Mat &bgr, const cv::Rect &rect, const cv::Scalar &color = cv::Scalar(0, 255, 0),
+               int thickness = 2, double alpha = 1.0);
+
+/** @brief 直接在 CV_8UC3 图像上画圆，使用该图像自身的像素坐标。 */
+void draw_circle(cv::Mat &bgr, const cv::Point &center, int radius, const cv::Scalar &color = cv::Scalar(0, 255, 0),
+                 int thickness = 2, double alpha = 1.0);
+
+/** @brief 直接在 CV_8UC3 图像上画直线，使用该图像自身的像素坐标。 */
+void draw_line(cv::Mat &bgr, const cv::Point &pt1, const cv::Point &pt2,
+               const cv::Scalar &color = cv::Scalar(0, 255, 0), int thickness = 2);
+
+/** @brief 直接在 CV_8UC3 图像上写文字（支持中文、描边和右对齐），使用该图像自身的像素坐标。 */
+void draw_text(cv::Mat &bgr, const char *text, const cv::Point &pos,
+               const cv::Scalar &color = cv::Scalar(255, 255, 255), double font_scale = 0.6, int thickness = 1,
+               bool shadow_enabled = false, const cv::Scalar &shadow_color = cv::Scalar(0, 0, 0),
+               int shadow_width = 2, bool align_right = false);
+
+/** @brief 直接在 CV_8UC3 图像上写 std::string 文字，无需手动调用 .c_str()。 */
+inline void draw_text(cv::Mat &bgr, const std::string &text, const cv::Point &pos,
+                      const cv::Scalar &color = cv::Scalar(255, 255, 255), double font_scale = 0.6, int thickness = 1,
+                      bool shadow_enabled = false, const cv::Scalar &shadow_color = cv::Scalar(0, 0, 0),
+                      int shadow_width = 2, bool align_right = false)
+{
+    draw_text(bgr, text.c_str(), pos, color, font_scale, thickness, shadow_enabled, shadow_color, shadow_width,
+              align_right);
+}
+
+/** @brief 直接在 CV_8UC3 图像上画折线或闭合多边形轮廓，使用该图像自身的像素坐标。 */
+void draw_polyline(cv::Mat &bgr, const std::vector<cv::Point> &points, const cv::Scalar &color = cv::Scalar(0, 255, 0),
+                   int thickness = 2, double alpha = 1.0, bool closed = false);
+
+/** @brief 直接在 CV_8UC3 图像上填充多边形区域，使用该图像自身的像素坐标。 */
+void draw_poly_filled(cv::Mat &bgr, const std::vector<cv::Point> &points,
+                      const cv::Scalar &color = cv::Scalar(0, 255, 0), double alpha = 0.3);
+
+/*======================== 绘制到指令列表 (可脱离 ChannelContext 自由调用) ========================*/
+inline void draw_rect(std::vector<DrawCommand> &commands, const cv::Rect &rect,
+                      const cv::Scalar &color = cv::Scalar(0, 255, 0), int thickness = 2, double alpha = 1.0,
+                      DrawCommand::Target target = DrawCommand::ALL)
+{
+    DrawCommand cmd;
+    cmd.type = DrawCommand::RECT;
+    cmd.rect = rect;
+    cmd.color = color;
+    cmd.thickness = thickness;
+    cmd.alpha = alpha;
+    cmd.target = target;
+    commands.push_back(std::move(cmd));
+}
+
+inline void draw_circle(std::vector<DrawCommand> &commands, const cv::Point &center, int radius,
+                        const cv::Scalar &color = cv::Scalar(0, 255, 0), int thickness = 2, double alpha = 1.0,
+                        DrawCommand::Target target = DrawCommand::ALL)
+{
+    DrawCommand cmd;
+    cmd.type = DrawCommand::CIRCLE;
+    cmd.center = center;
+    cmd.radius = radius;
+    cmd.color = color;
+    cmd.thickness = thickness;
+    cmd.alpha = alpha;
+    cmd.target = target;
+    commands.push_back(std::move(cmd));
+}
+
+inline void draw_line(std::vector<DrawCommand> &commands, const cv::Point &pt1, const cv::Point &pt2,
+                      const cv::Scalar &color = cv::Scalar(0, 255, 0), int thickness = 2,
+                      DrawCommand::Target target = DrawCommand::ALL)
+{
+    DrawCommand cmd;
+    cmd.type = DrawCommand::LINE;
+    cmd.pt1 = pt1;
+    cmd.pt2 = pt2;
+    cmd.color = color;
+    cmd.thickness = thickness;
+    cmd.target = target;
+    commands.push_back(std::move(cmd));
+}
+
+inline void draw_text(std::vector<DrawCommand> &commands, const std::string &text, const cv::Point &pos,
+                      const cv::Scalar &color = cv::Scalar(255, 255, 255), double font_scale = 0.6, int thickness = 1,
+                      DrawCommand::Target target = DrawCommand::ALL, bool shadow_enabled = false,
+                      const cv::Scalar &shadow_color = cv::Scalar(0, 0, 0), int shadow_width = 2,
+                      bool align_right = false)
+{
+    DrawCommand cmd;
+    cmd.type = DrawCommand::TEXT;
+    cmd.text = text;
+    cmd.text_pos = pos;
+    cmd.text_align_right = align_right;
+    cmd.font_scale = font_scale;
+    cmd.color = color;
+    cmd.thickness = thickness;
+    cmd.text_shadow_enabled = shadow_enabled;
+    cmd.text_shadow_color = shadow_color;
+    cmd.text_shadow_width = shadow_width < 1 ? 1 : shadow_width;
+    cmd.target = target;
+    commands.push_back(std::move(cmd));
+}
+
+inline void draw_polyline(std::vector<DrawCommand> &commands, const std::vector<cv::Point> &points,
+                          const cv::Scalar &color = cv::Scalar(0, 255, 0), int thickness = 2, double alpha = 1.0,
+                          bool closed = false, DrawCommand::Target target = DrawCommand::ALL)
+{
+    if (points.size() < 2)
+        return;
+    DrawCommand cmd;
+    cmd.type = DrawCommand::POLYLINE;
+    cmd.points = points;
+    cmd.closed = closed;
+    cmd.alpha = alpha;
+    cmd.color = color;
+    cmd.thickness = thickness;
+    cmd.target = target;
+    commands.push_back(std::move(cmd));
+}
+
+inline void draw_poly_filled(std::vector<DrawCommand> &commands, const std::vector<cv::Point> &points,
+                             const cv::Scalar &color = cv::Scalar(0, 255, 0), double alpha = 0.3,
+                             DrawCommand::Target target = DrawCommand::ALL)
+{
+    if (points.size() < 3)
+        return;
+    DrawCommand cmd;
+    cmd.type = DrawCommand::POLY_FILLED;
+    cmd.points = points;
+    cmd.alpha = alpha;
+    cmd.color = color;
+    cmd.target = target;
+    commands.push_back(std::move(cmd));
+}
+
+/*======================== 通道上下文绘制辅助函数 ========================*/
 /** @brief 在画面上画矩形，常用于标出人、车辆或报警区域。
  * @param ctx 程序传给通道处理函数的 ctx，直接传入即可。
  * @param rect 矩形的左上角 x/y 与宽/高，单位像素；宽和高应大于 0。
@@ -94,7 +230,18 @@ void draw_line(ChannelContext *ctx, const cv::Point &pt1, const cv::Point &pt2,
 void draw_text(ChannelContext *ctx, const char *text, const cv::Point &pos,
                const cv::Scalar &color = cv::Scalar(255, 255, 255), double font_scale = 0.6, int thickness = 1,
                DrawCommand::Target target = DrawCommand::ALL, bool shadow_enabled = false,
-               const cv::Scalar &shadow_color = cv::Scalar(0, 0, 0), int shadow_width = 2);
+               const cv::Scalar &shadow_color = cv::Scalar(0, 0, 0), int shadow_width = 2, bool align_right = false);
+
+/** @brief 在画面上写 std::string 文字，无需手动调用 .c_str()。 */
+inline void draw_text(ChannelContext *ctx, const std::string &text, const cv::Point &pos,
+                      const cv::Scalar &color = cv::Scalar(255, 255, 255), double font_scale = 0.6, int thickness = 1,
+                      DrawCommand::Target target = DrawCommand::ALL, bool shadow_enabled = false,
+                      const cv::Scalar &shadow_color = cv::Scalar(0, 0, 0), int shadow_width = 2,
+                      bool align_right = false)
+{
+    draw_text(ctx, text.c_str(), pos, color, font_scale, thickness, target, shadow_enabled, shadow_color, shadow_width,
+              align_right);
+}
 
 /** @brief 给显示画面中指定的像素区域涂一层颜色，例如高亮分割结果。
  * @param ctx 程序传给通道处理函数的 ctx，直接传入即可。

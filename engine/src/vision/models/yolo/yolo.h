@@ -66,7 +66,6 @@ class YOLO : public ModelBase
     bool is_quant_ = false;
     rknn_context ctx_ = 0;
     rknn_tensor_attr in_attr_{};
-    rknn_tensor_attr in_io_attr_{};
     rknn_tensor_mem *in_mem_ = nullptr;
     uint32_t in_copy_size_ = 0;
     bool zero_copy_input_enabled_ = false;

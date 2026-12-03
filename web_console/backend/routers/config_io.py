@@ -125,18 +125,18 @@ async def get_app_logics(name: str):
     }
 
 
-@router.get("/apps/{name}/config-files")
-async def list_config_files(name: str):
-    """List importable JSON config files from assets/."""
-    app_dir    = _app_dir(name)
+def _list_config_files_sync(name: str):
+    app_dir = _app_dir(name)
     assets_dir = app_dir / "assets"
     if not assets_dir.exists():
         return []
-    files = sorted(
-        str(f.relative_to(app_dir))
-        for f in assets_dir.glob("*.json")
-    )
-    return files
+    return sorted(str(f.relative_to(app_dir)) for f in assets_dir.glob("*.json"))
+
+
+@router.get("/apps/{name}/config-files")
+async def list_config_files(name: str):
+    """List importable JSON config files from assets/."""
+    return await run_in_threadpool(_list_config_files_sync, name)
 
 
 @router.get("/apps/{name}/config-file")
@@ -152,13 +152,17 @@ async def load_config_file(name: str, path: str):
         raise HTTPException(422, "配置文件不是有效的 JSON") from exc
 
 
-@router.get("/apps/{name}/config")
-async def get_config(name: str):
-    app_dir     = _app_dir(name)
+def _get_config_sync(name: str):
+    app_dir = _app_dir(name)
     config_file = _safe_config_target(app_dir, "config.json")
     if not config_file.exists():
         return JSONResponse(content=None)
     return json.loads(config_file.read_text(encoding="utf-8"))
+
+
+@router.get("/apps/{name}/config")
+async def get_config(name: str):
+    return await run_in_threadpool(_get_config_sync, name)
 
 
 @router.post("/apps/{name}/config")
@@ -194,11 +198,9 @@ async def save_config_file(name: str, path: str, body: Dict[str, Any]):
     return {"ok": True, "path": str(target.relative_to(app_dir)).replace("\\", "/")}
 
 
-@router.delete("/apps/{name}/config-file")
-async def delete_config_file(name: str, path: str):
-    """删除 assets/ 下指定配置文件。"""
+def _delete_config_file_sync(name: str, path: str):
     app_dir = _app_dir(name)
-    target  = _safe_config_target(app_dir, path)
+    target = _safe_config_target(app_dir, path)
     if not target.exists():
         raise HTTPException(status_code=404, detail="文件不存在")
     target.unlink()
@@ -210,3 +212,9 @@ async def delete_config_file(name: str, path: str):
     except OSError:
         pass
     return {"ok": True}
+
+
+@router.delete("/apps/{name}/config-file")
+async def delete_config_file(name: str, path: str):
+    """删除 assets/ 下指定配置文件。"""
+    return await run_in_threadpool(_delete_config_file_sync, name, path)

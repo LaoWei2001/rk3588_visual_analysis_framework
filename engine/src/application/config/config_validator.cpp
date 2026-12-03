@@ -120,6 +120,107 @@ bool inference_region_contains_polygon(const std::vector<std::pair<double, doubl
 }
 } // namespace
 
+bool ConfigValidator::validate_channel_roi_and_models(const ChannelConfig &ch, const std::string &prefix,
+                                                      bool check_npu_core, std::vector<ValidationError> &errors)
+{
+    bool valid = true;
+
+    for (size_t zone_index = 0; zone_index < ch.roi_zones.size(); ++zone_index)
+    {
+        if (!valid_business_polygon(ch.roi_zones[zone_index].polygon))
+        {
+            errors.push_back({prefix + ".roi_zones[" + std::to_string(zone_index) + "].polygon",
+                              "必须是单个有效且不自相交的归一化多边形（3~64 个顶点）"});
+            valid = false;
+        }
+    }
+
+    if (!ch.inference_roi.mode.empty() && !ch.inference_roi.has_roi())
+    {
+        errors.push_back({prefix + ".inference_roi.mode", "必须是 roi_only、full_plus_roi 或 full_frame_roi_filter"});
+        valid = false;
+    }
+    if (ch.inference_roi.has_roi())
+    {
+        const auto &r = ch.inference_roi;
+        if (r.resize_mode != "stretch" && r.resize_mode != "expand" && r.resize_mode != "letterbox")
+        {
+            errors.push_back({prefix + ".inference_roi.resize_mode", "必须是 stretch、expand 或 letterbox"});
+            valid = false;
+        }
+        if (!valid_inference_polygon(r))
+        {
+            errors.push_back(
+                {prefix + ".inference_roi.polygon", "必须是单个有效且不自相交的归一化多边形（3~64 个顶点）"});
+            valid = false;
+        }
+        else if (ch.inference_roi.restricts_results_to_roi())
+        {
+            for (size_t zone_index = 0; zone_index < ch.roi_zones.size(); ++zone_index)
+            {
+                if (!inference_region_contains_polygon(ch.roi_zones[zone_index].polygon, r))
+                {
+                    errors.push_back({prefix + ".roi_zones[" + std::to_string(zone_index) + "].polygon",
+                                      "结果受限模式下业务 ROI 的顶点和边必须完全位于推理 ROI 内"});
+                    valid = false;
+                }
+            }
+        }
+    }
+
+    std::set<std::string> model_ids;
+    for (size_t model_index = 0; model_index < ch.models.size(); ++model_index)
+    {
+        const auto &model = ch.models[model_index];
+        const std::string mp = prefix + ".models[" + std::to_string(model_index) + "]";
+        if (model.id.empty())
+        {
+            errors.push_back({mp + ".id", "模型ID不能为空"});
+            valid = false;
+        }
+        else if (!model_ids.insert(model.id).second)
+        {
+            errors.push_back({mp + ".id", "模型ID在当前通道内重复: " + model.id});
+            valid = false;
+        }
+        if (!model.enable)
+            continue;
+        if (model.model_path.empty() || !file_exists(model.model_path))
+        {
+            errors.push_back({mp + ".model_path", "文件不存在: " + model.model_path});
+            valid = false;
+        }
+        const std::string type = config_utils::to_lower_copy(model.model_type);
+        if (type.empty() || !is_supported_model_type(type))
+        {
+            errors.push_back({mp + ".model_type", "无效的模型类型: " + type});
+            valid = false;
+        }
+        if (model_type_requires_label(type) && model.label_path.empty())
+        {
+            errors.push_back({mp + ".label_path", "该模型类型需要label_path"});
+            valid = false;
+        }
+        else if (!model.label_path.empty() && !file_exists(model.label_path))
+        {
+            errors.push_back({mp + ".label_path", "文件不存在: " + model.label_path});
+            valid = false;
+        }
+        if (model.obj_thresh < 0.0f || model.obj_thresh > 1.0f || model.nms_thresh < 0.0f || model.nms_thresh > 1.0f)
+        {
+            errors.push_back({mp + ".threshold", "obj_thresh/nms_thresh必须在[0,1]范围内"});
+            valid = false;
+        }
+        if (check_npu_core && (model.npu_core < -1 || model.npu_core > 2))
+        {
+            errors.push_back({mp + ".npu_core", "必须是auto(-1)、0、1或2"});
+            valid = false;
+        }
+    }
+
+    return valid;
+}
+
 bool ConfigValidator::file_exists(const std::string &path)
 {
     struct stat st;
@@ -208,48 +309,7 @@ bool ConfigValidator::validate_channels(const AppConfig &cfg, std::vector<Valida
         const auto &ch = cfg.channels[i];
         std::string prefix = "channels[" + std::to_string(i) + "]";
 
-        for (size_t zone_index = 0; zone_index < ch.roi_zones.size(); ++zone_index)
-            if (!valid_business_polygon(ch.roi_zones[zone_index].polygon))
-            {
-                errors.push_back({prefix + ".roi_zones[" + std::to_string(zone_index) + "].polygon",
-                                  "必须是单个有效且不自相交的归一化多边形（3~64 个顶点）"});
-                valid = false;
-            }
-
-        if (!ch.inference_roi.mode.empty() && !ch.inference_roi.has_roi())
-        {
-            errors.push_back(
-                {prefix + ".inference_roi.mode", "必须是 roi_only、full_plus_roi 或 full_frame_roi_filter"});
-            valid = false;
-        }
-        if (ch.inference_roi.has_roi())
-        {
-            const auto &r = ch.inference_roi;
-            if (r.resize_mode != "stretch" && r.resize_mode != "expand" && r.resize_mode != "letterbox")
-            {
-                errors.push_back({prefix + ".inference_roi.resize_mode", "必须是 stretch、expand 或 letterbox"});
-                valid = false;
-            }
-            if (!valid_inference_polygon(r))
-            {
-                errors.push_back(
-                    {prefix + ".inference_roi.polygon", "必须是单个有效且不自相交的归一化多边形（3~64 个顶点）"});
-                valid = false;
-            }
-            else if (ch.inference_roi.restricts_results_to_roi())
-            {
-                for (size_t zone_index = 0; zone_index < ch.roi_zones.size(); ++zone_index)
-                {
-                    const auto &zone = ch.roi_zones[zone_index];
-                    if (!inference_region_contains_polygon(zone.polygon, r))
-                    {
-                        errors.push_back({prefix + ".roi_zones[" + std::to_string(zone_index) + "].polygon",
-                                          "结果受限模式下业务 ROI 的顶点和边必须完全位于推理 ROI 内"});
-                        valid = false;
-                    }
-                }
-            }
-        }
+        valid &= validate_channel_roi_and_models(ch, prefix, true, errors);
 
         std::string src_type = config_utils::normalize_src_type(ch.stream);
         std::string stream_location = config_utils::resolve_stream_location(ch.stream, src_type);
@@ -296,58 +356,6 @@ bool ConfigValidator::validate_channels(const AppConfig &cfg, std::vector<Valida
             errors.push_back({prefix + ".stream.video_enc", "必须是h264或h265"});
             valid = false;
         }
-
-        // 模型只允许出现在 models[]，每个启用项独立校验。
-        std::set<std::string> model_ids;
-        for (size_t model_index = 0; model_index < ch.models.size(); ++model_index)
-        {
-            const auto &model = ch.models[model_index];
-            const std::string mp = prefix + ".models[" + std::to_string(model_index) + "]";
-            if (model.id.empty())
-            {
-                errors.push_back({mp + ".id", "模型ID不能为空"});
-                valid = false;
-            }
-            else if (!model_ids.insert(model.id).second)
-            {
-                errors.push_back({mp + ".id", "模型ID在当前通道内重复: " + model.id});
-                valid = false;
-            }
-            if (!model.enable)
-                continue;
-            if (model.model_path.empty() || !file_exists(model.model_path))
-            {
-                errors.push_back({mp + ".model_path", "文件不存在: " + model.model_path});
-                valid = false;
-            }
-            const std::string type = config_utils::to_lower_copy(model.model_type);
-            if (type.empty() || !is_supported_model_type(type))
-            {
-                errors.push_back({mp + ".model_type", "无效的模型类型: " + type});
-                valid = false;
-            }
-            if (model_type_requires_label(type) && model.label_path.empty())
-            {
-                errors.push_back({mp + ".label_path", "该模型类型需要label_path"});
-                valid = false;
-            }
-            else if (!model.label_path.empty() && !file_exists(model.label_path))
-            {
-                errors.push_back({mp + ".label_path", "文件不存在: " + model.label_path});
-                valid = false;
-            }
-            if (model.obj_thresh < 0.0f || model.obj_thresh > 1.0f || model.nms_thresh < 0.0f ||
-                model.nms_thresh > 1.0f)
-            {
-                errors.push_back({mp + ".threshold", "obj_thresh/nms_thresh必须在[0,1]范围内"});
-                valid = false;
-            }
-            if (model.npu_core < -1 || model.npu_core > 2)
-            {
-                errors.push_back({mp + ".npu_core", "必须是auto(-1)、0、1或2"});
-                valid = false;
-            }
-        }
     }
 
     return valid;
@@ -382,93 +390,7 @@ bool ConfigValidator::validate_channels_critical(const AppConfig &cfg, std::vect
         if (config_utils::normalize_src_type(ch.stream) == "rtsp")
             valid &= validate_network_url(ch.stream.url, prefix, errors);
 
-        for (size_t zone_index = 0; zone_index < ch.roi_zones.size(); ++zone_index)
-            if (!valid_business_polygon(ch.roi_zones[zone_index].polygon))
-            {
-                errors.push_back({prefix + ".roi_zones[" + std::to_string(zone_index) + "].polygon",
-                                  "必须是单个有效且不自相交的归一化多边形（3~64 个顶点）"});
-                valid = false;
-            }
-
-        if (!ch.inference_roi.mode.empty() && !ch.inference_roi.has_roi())
-        {
-            errors.push_back(
-                {prefix + ".inference_roi.mode", "必须是 roi_only、full_plus_roi 或 full_frame_roi_filter"});
-            valid = false;
-        }
-        if (ch.inference_roi.has_roi())
-        {
-            const auto &r = ch.inference_roi;
-            if (r.resize_mode != "stretch" && r.resize_mode != "expand" && r.resize_mode != "letterbox")
-            {
-                errors.push_back({prefix + ".inference_roi.resize_mode", "必须是 stretch、expand 或 letterbox"});
-                valid = false;
-            }
-            if (!valid_inference_polygon(r))
-            {
-                errors.push_back(
-                    {prefix + ".inference_roi.polygon", "必须是单个有效且不自相交的归一化多边形（3~64 个顶点）"});
-                valid = false;
-            }
-            else if (ch.inference_roi.restricts_results_to_roi())
-            {
-                for (size_t zone_index = 0; zone_index < ch.roi_zones.size(); ++zone_index)
-                {
-                    if (!inference_region_contains_polygon(ch.roi_zones[zone_index].polygon, r))
-                    {
-                        errors.push_back({prefix + ".roi_zones[" + std::to_string(zone_index) + "].polygon",
-                                          "结果受限模式下业务 ROI 的顶点和边必须完全位于推理 ROI 内"});
-                        valid = false;
-                    }
-                }
-            }
-        }
-
-        std::set<std::string> model_ids;
-        for (size_t model_index = 0; model_index < ch.models.size(); ++model_index)
-        {
-            const auto &model = ch.models[model_index];
-            const std::string mp = prefix + ".models[" + std::to_string(model_index) + "]";
-            if (model.id.empty())
-            {
-                errors.push_back({mp + ".id", "模型ID不能为空"});
-                valid = false;
-            }
-            else if (!model_ids.insert(model.id).second)
-            {
-                errors.push_back({mp + ".id", "模型ID在当前通道内重复: " + model.id});
-                valid = false;
-            }
-            if (!model.enable)
-                continue;
-            if (model.model_path.empty() || !file_exists(model.model_path))
-            {
-                errors.push_back({mp + ".model_path", "文件不存在: " + model.model_path});
-                valid = false;
-            }
-            const std::string type = config_utils::to_lower_copy(model.model_type);
-            if (type.empty() || !is_supported_model_type(type))
-            {
-                errors.push_back({mp + ".model_type", "无效的模型类型: " + type});
-                valid = false;
-            }
-            if (model_type_requires_label(type) && model.label_path.empty())
-            {
-                errors.push_back({mp + ".label_path", "该模型类型需要label_path"});
-                valid = false;
-            }
-            else if (!model.label_path.empty() && !file_exists(model.label_path))
-            {
-                errors.push_back({mp + ".label_path", "文件不存在: " + model.label_path});
-                valid = false;
-            }
-            if (model.obj_thresh < 0.0f || model.obj_thresh > 1.0f || model.nms_thresh < 0.0f ||
-                model.nms_thresh > 1.0f)
-            {
-                errors.push_back({mp + ".threshold", "obj_thresh/nms_thresh必须在[0,1]范围内"});
-                valid = false;
-            }
-        }
+        valid &= validate_channel_roi_and_models(ch, prefix, false, errors);
     }
 
     return valid;

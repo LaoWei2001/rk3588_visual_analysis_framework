@@ -2,11 +2,14 @@
 #include <cassert>
 #include <cstring>
 #include <drawing.h>
+#include <events.h>
+#include <global.h>
 #include <iostream>
 #include <logic_session.h>
 #include <rendering.h>
 #include <stdexcept>
 #include <tracker.h>
+#include <utility>
 
 namespace
 {
@@ -262,5 +265,24 @@ int main()
     results[0].track_id = -1;
     byte.update(results);
     assert(results[0].track_id > 0);
+
+    // EventValue C-string ctor, param fallbacks, GlobalContext::time_str, and move semantics.
+    EventValue str_val("person");
+    assert(str_val.type() == EventValue::STRING && str_val.text() == "person");
+    assert(first.context().param_int("missing", 42) == 42);
+    assert(first.context().param_string("missing", "fallback") == "fallback");
+    int64_t out_int = 7;
+    assert(!first.context().read_param_int("missing", &out_int) && out_int == 7);
+    GlobalContext gctx{};
+    gctx.unix_ms = 0;
+    assert(!gctx.time_str().empty());
+    assert(gctx.param_bool("missing", true));
+    Tracker moved_sort = std::move(sort);
+    ByteTracker moved_byte = std::move(byte);
+    vision::LogicSession moved_session = std::move(second);
+    moved_sort.update(results);
+    moved_byte.update(results);
+    input.source = &source;
+    moved_session.run(input);
     std::cout << "Public analysis SDK: query, ROI, replay, action, event, mask, tracking passed\n";
 }

@@ -45,8 +45,31 @@ class EventOutboxForwarder:
         self.connections: Dict[str, Dict[str, Any]] = {}
         self.contract_revisions: Dict[str, Dict[str, Any]] = {}
         self._media_pending = False
+        self._config_stamp = None
+
+    def _contracts_stamp(self):
+        stamp = []
+        for directory in (self.templates_dir, self.custom_contracts_dir, self.revisions_dir):
+            if not directory.is_dir():
+                continue
+            for entry in sorted(directory.iterdir()):
+                if entry.suffix.lower() == ".json":
+                    try:
+                        st = entry.stat()
+                        stamp.append((str(entry), st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        pass
+        try:
+            conn_st = self.connections_path.stat()
+            conn_sig = (conn_st.st_mtime_ns, conn_st.st_size)
+        except OSError:
+            conn_sig = None
+        return (conn_sig, tuple(stamp))
 
     def _reload_configuration(self) -> None:
+        stamp = self._contracts_stamp()
+        if stamp == self._config_stamp:
+            return
         if self.connections_path.is_file():
             with self.connections_path.open("r", encoding="utf-8") as stream:
                 document = yaml.safe_load(stream) or {}
@@ -60,6 +83,7 @@ class EventOutboxForwarder:
         )
         self.connections = connections
         self.contract_revisions = revisions
+        self._config_stamp = stamp
 
     def _event_dirs(self):
         try:

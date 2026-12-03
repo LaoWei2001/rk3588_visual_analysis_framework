@@ -61,6 +61,12 @@ class HelmetGuard
     HelmetConfig::AlarmMode mode_ = HelmetConfig::MissingHelmet;
     int person_min_width_ = 40;
     int person_min_height_ = 40;
+    std::vector<AlgoResult *> persons_;
+    std::vector<AlgoResult *> helmets_;
+    std::vector<AlgoResult *> bare_heads_;
+    std::vector<unsigned char> helmeted_;
+    std::vector<unsigned char> unhelmeted_;
+    std::vector<std::vector<int>> person_grid_;
 };
 
 } // namespace crane_safety

@@ -206,24 +206,14 @@ def _event_dir(name: str, event_id: str) -> Path:
     return path
 
 
-@router.get("/apps/{name}/records")
-async def list_records(
+def _list_records_sync(
     name: str,
-    limit: int = 500,
-    start_unix_ms: Optional[int] = None,
-    end_unix_ms: Optional[int] = None,
-    event_type: Optional[str] = None,
-    media_type: Optional[str] = None,
+    limit: int,
+    start_unix_ms: Optional[int],
+    end_unix_ms: Optional[int],
+    event_type: Optional[str],
+    media_type: Optional[str],
 ):
-    if media_type not in (None, "all", "image", "video", "data"):
-        raise HTTPException(400, "媒体类型无效")
-    if start_unix_ms is not None and start_unix_ms < 0:
-        raise HTTPException(400, "开始时间无效")
-    if end_unix_ms is not None and end_unix_ms < 0:
-        raise HTTPException(400, "结束时间无效")
-    if start_unix_ms is not None and end_unix_ms is not None and start_unix_ms > end_unix_ms:
-        raise HTTPException(400, "开始时间不能晚于结束时间")
-
     store = _store_dir(name)
     if not store.exists():
         return {
@@ -306,8 +296,29 @@ async def list_records(
     }
 
 
-@router.get("/apps/{name}/records/{event_id}/json")
-async def record_json(name: str, event_id: str):
+@router.get("/apps/{name}/records")
+async def list_records(
+    name: str,
+    limit: int = 500,
+    start_unix_ms: Optional[int] = None,
+    end_unix_ms: Optional[int] = None,
+    event_type: Optional[str] = None,
+    media_type: Optional[str] = None,
+):
+    if media_type not in (None, "all", "image", "video", "data"):
+        raise HTTPException(400, "媒体类型无效")
+    if start_unix_ms is not None and start_unix_ms < 0:
+        raise HTTPException(400, "开始时间无效")
+    if end_unix_ms is not None and end_unix_ms < 0:
+        raise HTTPException(400, "结束时间无效")
+    if start_unix_ms is not None and end_unix_ms is not None and start_unix_ms > end_unix_ms:
+        raise HTTPException(400, "开始时间不能晚于结束时间")
+    return await run_in_threadpool(
+        _list_records_sync, name, limit, start_unix_ms, end_unix_ms, event_type, media_type,
+    )
+
+
+def _record_json_sync(name: str, event_id: str) -> dict:
     path = _event_dir(name, event_id)
     try:
         meta = _read_event_dir(path)
@@ -322,6 +333,11 @@ async def record_json(name: str, event_id: str):
         "media_statuses": meta["media_statuses"],
         "deliveries": meta["deliveries"],
     }
+
+
+@router.get("/apps/{name}/records/{event_id}/json")
+async def record_json(name: str, event_id: str):
+    return await run_in_threadpool(_record_json_sync, name, event_id)
 
 
 @router.get("/apps/{name}/records/{event_id}/image")
@@ -347,8 +363,7 @@ async def record_video(name: str, event_id: str):
     )
 
 
-@router.post("/apps/{name}/records/{event_id}/retry")
-async def retry_record(name: str, event_id: str):
+def _retry_record_sync(name: str, event_id: str) -> dict:
     path = _event_dir(name, event_id)
     try:
         _read_event_dir(path)
@@ -364,15 +379,22 @@ async def retry_record(name: str, event_id: str):
     return {"ok": True, "accepted": True}
 
 
-@router.delete("/apps/{name}/records/{event_id}")
-async def delete_record(name: str, event_id: str):
-    path = _event_dir(name, event_id)
-    shutil.rmtree(path)
+@router.post("/apps/{name}/records/{event_id}/retry")
+async def retry_record(name: str, event_id: str):
+    return await run_in_threadpool(_retry_record_sync, name, event_id)
+
+
+def _delete_record_sync(name: str, event_id: str) -> dict:
+    shutil.rmtree(_event_dir(name, event_id))
     return {"ok": True}
 
 
-@router.delete("/apps/{name}/records")
-async def delete_all_records(name: str):
+@router.delete("/apps/{name}/records/{event_id}")
+async def delete_record(name: str, event_id: str):
+    return await run_in_threadpool(_delete_record_sync, name, event_id)
+
+
+def _delete_all_records_sync(name: str) -> dict:
     store = _store_dir(name)
     deleted = 0
     if store.exists():
@@ -384,3 +406,8 @@ async def delete_all_records(name: str):
                 except OSError:
                     pass
     return {"ok": True, "deleted": deleted}
+
+
+@router.delete("/apps/{name}/records")
+async def delete_all_records(name: str):
+    return await run_in_threadpool(_delete_all_records_sync, name)

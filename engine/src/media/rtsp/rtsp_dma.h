@@ -53,7 +53,7 @@ struct DmaFramePool
     int out_stride_h{0};
 
     static std::shared_ptr<DmaFramePool> create(int source_width, int source_height, int output_width,
-                                                int output_height);
+                                                int output_height, int source_format = RK_FORMAT_RGB_888);
     std::shared_ptr<DmaFrameSlot> acquire_output()
     {
         for (const auto &slot : nv12_outputs)

@@ -44,7 +44,7 @@ export default function RecoverySettingsSection() {
     let active = true
     let pending = false
     const refresh = async () => {
-      if (pending || operating.current) return
+      if (pending || operating.current || document.visibilityState === 'hidden') return
       pending = true
       const requestGeneration = generation.current
       try {
@@ -58,7 +58,9 @@ export default function RecoverySettingsSection() {
     }
     void refresh()
     const timer = window.setInterval(refresh, 1000)
-    return () => { active = false; window.clearInterval(timer) }
+    const visible = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', visible)
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', visible) }
   }, [])
 
   const change = <K extends keyof SystemRecoveryPolicy>(key: K, value: SystemRecoveryPolicy[K]) => {

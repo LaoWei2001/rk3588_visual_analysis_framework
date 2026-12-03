@@ -83,7 +83,7 @@ static std::shared_ptr<DmaFrameSlot> allocate_dma_slot(int heap_fd, size_t size,
 }
 
 std::shared_ptr<DmaFramePool> DmaFramePool::create(int source_width, int source_height, int output_width,
-                                                   int output_height)
+                                                   int output_height, int source_format)
 {
     const int heap_fd = open_rtsp_dma_heap();
     if (heap_fd < 0)
@@ -100,7 +100,7 @@ std::shared_ptr<DmaFramePool> DmaFramePool::create(int source_width, int source_
     const int rgb_stride_w = (source_width + 15) & ~15;
     const int rgb_stride_h = (source_height + 15) & ~15;
     pool->rgb_source = allocate_dma_slot(heap_fd, static_cast<size_t>(rgb_stride_w) * rgb_stride_h * 3, source_width,
-                                         source_height, rgb_stride_w, rgb_stride_h, RK_FORMAT_RGB_888);
+                                         source_height, rgb_stride_w, rgb_stride_h, source_format);
     const size_t y_size = static_cast<size_t>(pool->out_stride_w) * pool->out_stride_h;
     const size_t nv12_size = y_size * 3 / 2;
     for (size_t index = 0; pool->rgb_source && index < RTSP_DMA_OUTPUT_SLOTS; ++index)

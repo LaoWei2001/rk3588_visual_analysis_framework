@@ -75,9 +75,13 @@ const char *target_query_status_name(TargetQueryStatus status)
     return "unknown";
 }
 
-TargetQueryResult vision::query_targets(const std::vector<AlgoResult> *results, const std::vector<RoiZone> *rois,
-                                        const TargetQuery &query, bool inference_valid)
+TargetQueryResult query_targets_impl(const std::vector<AlgoResult> *results, const std::vector<RoiZone> *rois,
+                                       const TargetQuery &query, bool inference_valid,
+                                       std::vector<const AlgoResult *> *matches)
 {
+    if (matches)
+        matches->clear();
+
     TargetQueryResult out;
     if (!finite_confidence(query.min_score) || query.min_score < 0.0f || query.min_score > 1.0f ||
         (query.anchor != TargetAnchor::Center && query.anchor != TargetAnchor::BottomCenter) ||
@@ -142,8 +146,51 @@ TargetQueryResult vision::query_targets(const std::vector<AlgoResult> *results, 
         ++out.count;
         if (!out.best || target.score > out.best->score)
             out.best = &target;
+        if (matches)
+            matches->push_back(&target);
     }
     return out;
+}
+
+TargetQueryResult vision::query_targets(const std::vector<AlgoResult> *results, const std::vector<RoiZone> *rois,
+                                        const TargetQuery &query, bool inference_valid)
+{
+    return query_targets_impl(results, rois, query, inference_valid, nullptr);
+}
+
+TargetQueryResult vision::query_targets(const std::vector<AlgoResult> *results, const std::vector<RoiZone> *rois,
+                                        const TargetQuery &query, std::vector<const AlgoResult *> &matches,
+                                        bool inference_valid)
+{
+    return query_targets_impl(results, rois, query, inference_valid, &matches);
+}
+
+int vision::roi_find(const std::vector<RoiZone> *rois, const char *name)
+{
+    if (!rois || !name)
+        return ROI_NONE;
+    for (int i = 0; i < static_cast<int>(rois->size()); ++i)
+        if ((*rois)[i].name == name)
+            return i;
+    return ROI_NONE;
+}
+
+int vision::roi_contains(const std::vector<RoiZone> *rois, const cv::Rect &box, int idx, TargetAnchor anchor)
+{
+    if (idx == ROI_FRAME)
+        return 1;
+    if (idx == ROI_ALL)
+    {
+        if (!rois || rois->empty())
+            return 1;
+        for (const auto &zone : *rois)
+            if (box_in_polygon(box, zone.polygon, anchor))
+                return 1;
+        return 0;
+    }
+    if (!rois || idx < 0 || idx >= static_cast<int>(rois->size()))
+        return 0;
+    return box_in_polygon(box, (*rois)[idx].polygon, anchor) ? 1 : 0;
 }
 
 /*======================== ROI 查询自由函数 (C 风格) ========================
@@ -152,39 +199,22 @@ TargetQueryResult vision::query_targets(const std::vector<AlgoResult> *results, 
 
 int roi_find(const ChannelContext *ctx, const char *name)
 {
-    if (!ctx || !ctx->rois || !name)
-        return ROI_NONE;
-    std::string s(name);
-    for (int i = 0; i < static_cast<int>(ctx->rois->size()); ++i)
-        if ((*ctx->rois)[i].name == s)
-            return i;
-    return ROI_NONE;
+    return ctx ? vision::roi_find(ctx->rois, name) : ROI_NONE;
 }
 
-int roi_contains(const ChannelContext *ctx, const cv::Rect &box, int idx)
+int roi_contains(const ChannelContext *ctx, const cv::Rect &box, int idx, TargetAnchor anchor)
 {
-    if (!ctx)
-        return 0;
-    if (idx == ROI_FRAME)
-        return 1;
-    if (idx == ROI_ALL) /* 所有区域 */
-    {
-        if (!ctx->rois || ctx->rois->empty())
-            return 1; /* 没画区域 → 不设限 */
-        for (const auto &zone : *ctx->rois)
-            if (box_in_polygon(box, zone.polygon, TargetAnchor::Center))
-                return 1;
-        return 0;
-    }
-    if (idx < 0)
-        return 0;                                                  /* ROI_NONE / 非法 */
-    const std::vector<cv::Point> *poly = ctx->roi_polygon_at(idx); /* 指定区域 */
-    return poly && box_in_polygon(box, *poly, TargetAnchor::Center) ? 1 : 0;
+    return ctx ? vision::roi_contains(ctx->rois, box, idx, anchor) : 0;
 }
 
 TargetQueryResult ChannelContext::query_targets(const TargetQuery &query) const
 {
-    return vision::query_targets(results, rois, query, inference_valid && infer_enabled);
+    return query_targets_impl(results, rois, query, inference_valid && infer_enabled, nullptr);
+}
+
+TargetQueryResult ChannelContext::query_targets(const TargetQuery &query, std::vector<const AlgoResult *> &matches) const
+{
+    return query_targets_impl(results, rois, query, inference_valid && infer_enabled, &matches);
 }
 
 int ChannelContext::roi_count() const
@@ -207,9 +237,8 @@ const RoiZone *ChannelContext::roi_by_name(const char *name) const
 {
     if (!rois || !name)
         return nullptr;
-    std::string s(name);
     for (const auto &z : *rois)
-        if (z.name == s)
+        if (z.name == name)
             return &z;
     return nullptr;
 }

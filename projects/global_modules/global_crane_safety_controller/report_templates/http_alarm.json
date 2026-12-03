@@ -4,9 +4,9 @@
   "description": "以 application/json 上传行车安全告警字段、标注图和原始图 Base64；图片来源由上报节点选择，可使用告警通道单路图片或多通道拼接图片。",
   "owner_logic": "global_crane_safety_controller",
   "event_types": [
-    "crane_hook_outside",
-    "crane_moving_intrusion",
-    "crane_still_no_helmet"
+    "skewLifting",
+    "personIntrusion",
+    "helmetDetection"
   ],
   "adapter": "http",
   "media": [
@@ -143,6 +143,13 @@
       "target": "unhelmetedCount",
       "location": "body",
       "type": "number",
+      "required": false
+    },
+    {
+      "source": "fields.camera_ip",
+      "target": "cameraIp",
+      "location": "body",
+      "type": "string",
       "required": false
     }
   ],

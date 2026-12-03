@@ -168,16 +168,11 @@ bool display_prepare_source_frame(int chnId, const void *pSrcData, int srcFmt, i
 
     if (!rga_ok)
     {
-        thread_local cv::Mat bgr, tile_bgr;
+        thread_local cv::Mat bgr;
         if (convert_raw_to_bgr(const_cast<void *>(pSrcData), srcWidth, srcHeight, srcHStride, srcVStride, srcFmt, bgr))
-        {
-            cv::resize(bgr, tile_bgr, cv::Size(tile_w, tile_h));
-            tile_bgr.copyTo(staging_view);
-        }
+            cv::resize(bgr, staging_view, staging_view.size());
         else
-        {
             return false; /* 软件回退也失败，放弃本帧 */
-        }
     }
 
     return true;

@@ -70,6 +70,12 @@ class LogicParameterSet
      * @endcode
      */
     bool has(const char *key) const;
+    /** @brief 严格读取参数，缺失或类型不符时返回 false 且不改 out。 */
+    bool try_get_float(const char *key, float *out) const;
+    bool try_get_int(const char *key, int64_t *out) const;
+    bool try_get_bool(const char *key, bool *out) const;
+    bool try_get_string(const char *key, std::string *out) const;
+    bool try_get_json(const char *key, std::string *out) const;
     /** @brief 读取 number/integer 为 float；缺失、类型不符或超出有限 float 范围返回 0。
      * 示例：
      * @code

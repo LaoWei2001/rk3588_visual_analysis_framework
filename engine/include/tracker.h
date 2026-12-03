@@ -70,22 +70,10 @@ class Tracker
      */
     void setTrackerMaxMiss(int max_miss);
 
-    /** @brief 禁止复制构造，避免复制资源或跟踪状态；共享实例请借用引用。
-     * 示例：
-     * @code
-     * auto &borrowed = tracker;
-     * (void)borrowed;
-     * @endcode
-     */
     Tracker(const Tracker &) = delete;
-    /** @brief 禁止复制赋值，避免复制资源或跟踪状态；共享实例请借用引用。
-     * 示例：
-     * @code
-     * auto &borrowed = tracker;
-     * (void)borrowed;
-     * @endcode
-     */
     Tracker &operator=(const Tracker &) = delete;
+    Tracker(Tracker &&) noexcept;
+    Tracker &operator=(Tracker &&) noexcept;
 
   private:
     struct Impl;

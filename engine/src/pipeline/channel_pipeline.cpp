@@ -85,17 +85,6 @@ static void update_tracking_results(int chnId, const ChannelConfig *config, std:
     }
 
     ChannelTrackerSlot &slot = g_trackers[chnId];
-    if (std::any_of(results.begin(), results.end(), [](const AlgoResult &r) { return r.is_depth(); }))
-    {
-        std::vector<AlgoResult> detections, depth;
-        for (auto &r : results)
-            (r.is_depth() ? depth : detections).push_back(std::move(r));
-        update_tracking_results(chnId, config, detections);
-        results = std::move(detections);
-        for (auto &r : depth)
-            results.push_back(std::move(r));
-        return;
-    }
     if (config->tracker_type == "bytetrack")
     {
         if (slot.type != "bytetrack" || !slot.bytetrack)
@@ -202,6 +191,25 @@ void pipeline_reset_tracker_ids(int chnId)
     pthread_mutex_unlock(&g_process_mtx[chnId]);
 }
 
+void reset_channel_publication_state(ChannelState &state, const std::shared_ptr<const AppRuntimeSnapshot> &runtime,
+                                     const ChannelConfig *channel_config, uint64_t ts_ms)
+{
+    state.last_results.clear();
+    state.draw_cmds.clear();
+    state.logic_state.reset();
+    state.logic_outputs = empty_logic_output_snapshot();
+    state.last_lazy_frame.reset();
+    state.logic_display_frame.release();
+    state.logic_frame_id = 0;
+    state.last_logic_ts_ms = ts_ms;
+    state.published_frame_seq = 0;
+    state.published_video_time_ms = -1;
+    state.accept_results_after_seq = state.input_frame_seq;
+    const int effective_infer =
+        channel_config && config_utils::is_channel_infer_enabled(*channel_config) && state.infer_runtime_enable;
+    state.commit_publication(runtime, ts_ms, 0, 0, effective_infer);
+}
+
 bool pipeline_publish_runtime_snapshot(const AppConfig &config, uint64_t generation,
                                        const std::vector<int> &logic_changed_channels,
                                        const std::vector<int> &tracker_reset_channels)
@@ -252,19 +260,9 @@ bool pipeline_publish_runtime_snapshot(const AppConfig &config, uint64_t generat
         {
             pthread_mutex_lock(&g_pCtrl->chn_mtx[channel_id]);
             ChannelState &state = g_pCtrl->channels_state[channel_id];
-            state.logic_state.reset();
-            state.logic_outputs = empty_logic_output_snapshot();
-            state.last_results.clear();
-            state.draw_cmds.clear();
-            state.last_lazy_frame.reset();
-            state.logic_display_frame.release();
-            state.logic_frame_id = 0;
-            state.published_frame_seq = 0;
-            const uint64_t now_ms = steady_now_ms();
-            state.last_logic_ts_ms = now_ms;
-            const bool configured_infer = config_utils::is_channel_infer_enabled(*next_channel);
-            const int effective_infer = configured_infer && state.infer_runtime_enable;
-            state.commit_publication(next, now_ms, 0, 0, effective_infer);
+            const int64_t saved_barrier = state.accept_results_after_seq;
+            reset_channel_publication_state(state, next, next_channel, steady_now_ms());
+            state.accept_results_after_seq = saved_barrier;
             pthread_mutex_unlock(&g_pCtrl->chn_mtx[channel_id]);
         }
     }
@@ -516,16 +514,16 @@ static void invoke_channel_logic(int chnId, std::vector<AlgoResult> &current_res
  * 调用者需在 g_process_mtx[chnId] 保护下调用，防止两条路径并发
  * （traditional logic worker / dispatch_worker 推理完成通知可能在开关切换期间同时触发）。
  */
-std::vector<AlgoResult> process_channel_results(int chnId, const ChannelRawFrame &raw_frame,
-                                                std::vector<AlgoResult> *new_results, int64_t result_frame_id)
+void process_channel_results(int chnId, const ChannelRawFrame &raw_frame,
+                             std::vector<AlgoResult> *new_results, int64_t result_frame_id)
 {
     if (!g_pCtrl)
-        return {};
+        return;
     ChannelState &ch_state = g_pCtrl->channels_state[chnId];
     const auto runtime = app_ctrl_get_runtime_snapshot();
     const ChannelConfig *channel_config = app_ctrl_runtime_channel_config(runtime, chnId);
     if (!channel_config)
-        return {};
+        return;
 
     const uint64_t now_ms = steady_now_ms();
     const bool file_source = channel_config->stream.src_type == "file";
@@ -533,7 +531,7 @@ std::vector<AlgoResult> process_channel_results(int chnId, const ChannelRawFrame
     {
         PthreadLock lock(g_pCtrl->chn_mtx[chnId]);
         ch_state.file_playback.error = "当前文件帧没有有效视频时间，已跳过分析";
-        return {};
+        return;
     }
     const uint64_t logic_time_ms =
         VisionContextAccess::analysis_time(raw_frame.frame_steady_ms != 0 ? raw_frame.frame_steady_ms : now_ms,
@@ -555,12 +553,12 @@ std::vector<AlgoResult> process_channel_results(int chnId, const ChannelRawFrame
         const bool reject_result = ch_state.online_state != CH_ONLINE || stale_after_reconnect;
         pthread_mutex_unlock(&g_pCtrl->chn_mtx[chnId]);
         if (reject_result)
-            return {};
+            return;
     }
 
     /* 运行时关闭推理后，丢弃关闭前仍在途的旧 NPU 结果；后续解码帧会走同步传统 CV 路径。 */
     if (!infer_enabled && new_results)
-        return {};
+        return;
 
     // 文件时间倒退表示新的连续片段；不能让旧计时发生无符号下溢。
     if (file_source && ch_state.logic_frame_id > 0 && logic_time_ms < ch_state.last_logic_ts_ms)
@@ -590,13 +588,16 @@ std::vector<AlgoResult> process_channel_results(int chnId, const ChannelRawFrame
         const uint64_t frame_unix_ms = raw_frame.frame_unix_ms != 0 ? raw_frame.frame_unix_ms : system_now_ms();
         invoke_channel_logic(chnId, empty_results, logic_frame_id, logic_time_ms, frame_unix_ms, dt_ms, infer_enabled,
                              &raw_frame, runtime);
-        return empty_results;
+        return;
     }
 
-    /* ---- 路径2：推理通道 ---- */
-    std::vector<AlgoResult> results = *new_results;
+    /* ---- 路径2：推理通道（直接移动结果容器，避免冗余拷贝）---- */
+    std::vector<AlgoResult> results = std::move(*new_results);
     for (auto &result : results)
+    {
         result.timestamp_ms = logic_time_ms;
+        result.chn_id = chnId;
+    }
 
     float dt_ms = 0.0f;
     pthread_mutex_lock(&g_pCtrl->chn_mtx[chnId]);
@@ -610,14 +611,7 @@ std::vector<AlgoResult> process_channel_results(int chnId, const ChannelRawFrame
 
     update_tracking_results(chnId, channel_config, results);
 
-    const int64_t frame_seq = result_frame_id;
-    const uint64_t frame_ts = logic_time_ms;
     const uint64_t frame_unix_ms = raw_frame.frame_unix_ms != 0 ? raw_frame.frame_unix_ms : system_now_ms();
-
-    std::vector<AlgoResult> out = std::move(results);
-    for (auto &result : out)
-        result.chn_id = chnId;
-    invoke_channel_logic(chnId, out, frame_seq, frame_ts, frame_unix_ms, dt_ms, infer_enabled, &raw_frame, runtime,
-                         true);
-    return out;
+    invoke_channel_logic(chnId, results, result_frame_id, logic_time_ms, frame_unix_ms, dt_ms, infer_enabled,
+                         &raw_frame, runtime, true);
 }

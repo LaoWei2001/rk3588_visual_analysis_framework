@@ -167,6 +167,20 @@ void enforce_outbox_cap()
     struct statvfs fsinfo;
     long long free_bytes =
         statvfs(root.c_str(), &fsinfo) == 0 ? (long long)fsinfo.f_bavail * (long long)fsinfo.f_frsize : min_free_bytes;
+
+    /* 目录全量统计需要递归 stat 并读取每个事件 JSON；存储空间充裕且配额正常时做节流。 */
+    static uint64_t last_scan_ms = 0;
+    static unsigned calls_since_scan = 0;
+    const uint64_t now_ms = steady_now_ms();
+    if (cap_bytes >= 64LL * 1024LL * 1024LL && free_bytes >= min_free_bytes * 2 && last_scan_ms != 0 &&
+        now_ms - last_scan_ms < 5000 && calls_since_scan < 8)
+    {
+        ++calls_since_scan;
+        return;
+    }
+    last_scan_ms = now_ms;
+    calls_since_scan = 0;
+
     struct Candidate
     {
         std::string path;
@@ -248,16 +262,8 @@ std::string make_event_id(const std::string &scope)
 
 bool atomic_write_json(const std::string &path, cJSON *root)
 {
-    /* 事件 JSON 同时是运行时状态和板端排障入口。统一使用格式化 JSON，并在文件末尾
-     * 保留换行；C++ 后续的媒体就绪、合并告警更新也继续走此函数。 */
-    char *text = cJSON_Print(root);
-    if (!text)
-        return false;
-    std::string content(text);
-    cJSON_free(text);
-    if (content.empty() || content.back() != '\n')
-        content.push_back('\n');
-    return event_storage::write_atomic(path, content.data(), content.size());
+    std::string content;
+    return json_to_text(root, content) && atomic_write_text(path, content);
 }
 
 bool json_to_text(cJSON *root, std::string &out)

@@ -376,6 +376,20 @@
         "default": false,
         "x-hot-reload": "reset_state"
       },
+      "show_machine_zones": {
+        "type": "boolean",
+        "title": "显示机台区域线框",
+        "default": false,
+        "description": "开启后在画面显示平台、楼梯口、盲区三色线框及图例，适用于汇报演示与标定；现场日常监测建议关闭。",
+        "x-hot-reload": "preserve_state"
+      },
+      "show_machine_foot_points": {
+        "type": "boolean",
+        "title": "显示平台人员脚点",
+        "default": false,
+        "description": "开启后在平台人员脚底锚点处绘制定位方点，仅用于站高标定与排障；现场日常监测建议关闭。",
+        "x-hot-reload": "preserve_state"
+      },
       "platform_roi": {
         "type": "string",
         "title": "平台区域名称",
@@ -386,6 +400,20 @@
         "type": "string",
         "title": "机台入口带名称",
         "default": "machine_door",
+        "x-hot-reload": "reset_state"
+      },
+      "platform_polygon": {
+        "type": "string",
+        "title": "平台区域坐标（隐藏引擎黄框）",
+        "default": "",
+        "description": "通道未配置 platform ROI 时生效，可避免引擎默认绘制黄框。支持归一化坐标 x,y;x,y;... 或 JSON 点数组，前两点为楼梯口。",
+        "x-hot-reload": "reset_state"
+      },
+      "blind_polygon": {
+        "type": "string",
+        "title": "机台盲区坐标（隐藏引擎黄框）",
+        "default": "",
+        "description": "通道未配置 machine_door ROI 时生效，格式同平台区域坐标。",
         "x-hot-reload": "reset_state"
       },
       "missing_ms": {
@@ -596,6 +624,12 @@
       "label": "调试信息开关",
       "style": "default",
       "help": "切换左上角统计与调试文字，部位报警框始终显示。"
+    },
+    {
+      "id": "machine_toggle_zones",
+      "label": "区域线框开关",
+      "style": "default",
+      "help": "一键切换平台、楼梯口、机台盲区线框及图例；默认关闭以保持现场画面清爽，汇报或标定时开启。"
     }
   ]
 }

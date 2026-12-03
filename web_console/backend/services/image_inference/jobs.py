@@ -254,7 +254,6 @@ class ImageJobs:
             require_space(self.root, len(chunk))
             output.write(chunk)
             output.flush()
-            require_space(self.root)
 
     def discard_upload(self, job_id: str):
         with self._lock:

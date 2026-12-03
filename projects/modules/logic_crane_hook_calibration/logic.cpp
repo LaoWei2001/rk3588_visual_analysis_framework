@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../../common/crane_utils.h"
 #include "../logic_crane_hook/hook_geometry.h"
 
 namespace
@@ -36,23 +37,10 @@ struct CalibrationSample
     double box_scale = 0.0;
 };
 
-const AlgoResult *select_hook(const std::vector<AlgoResult> *results, int class_id, float min_score,
-                              int preferred_track_id)
+inline const AlgoResult *select_hook(const std::vector<AlgoResult> *results, int class_id, float min_score,
+                                     int preferred_track_id)
 {
-    if (!results)
-        return nullptr;
-    const AlgoResult *same_track = nullptr;
-    const AlgoResult *highest_score = nullptr;
-    for (const AlgoResult &result : *results)
-    {
-        if (result.class_id != class_id || result.score < min_score || result.box.width <= 0 || result.box.height <= 0)
-            continue;
-        if (preferred_track_id >= 0 && result.track_id == preferred_track_id)
-            same_track = &result;
-        if (!highest_score || result.score > highest_score->score)
-            highest_score = &result;
-    }
-    return same_track ? same_track : highest_score;
+    return crane_safety::select_hook_target(results, class_id, min_score, preferred_track_id, true);
 }
 
 CalibrationSample make_sample(const ChannelContext *ctx, const AlgoResult &result)

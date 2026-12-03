@@ -95,14 +95,7 @@ void VideoRuntime::Impl::start_capturers()
         if (!chCfg.enable)
             continue;
         const int channel_id = chCfg.id;
-        SrcCfg_t srcCfg;
-        srcCfg.srcType = config_utils::normalize_src_type(chCfg.stream);
-        srcCfg.location = config_utils::resolve_stream_location(chCfg.stream, srcCfg.srcType);
-        srcCfg.videoEncType =
-            chCfg.stream.video_enc.empty() ? "h264" : config_utils::to_lower_copy(chCfg.stream.video_enc);
-        srcCfg.loop = chCfg.stream.loop;
-        srcCfg.usb_width = chCfg.stream.usb_width;
-        srcCfg.usb_height = chCfg.stream.usb_height;
+        SrcCfg_t srcCfg = app_ctrl_make_source_cfg(chCfg.stream);
         if (srcCfg.location.empty())
         {
             app_ctrl_capture_status(channel_id, VideoChannelState::Failed, "视频源地址为空");

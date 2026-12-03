@@ -64,22 +64,10 @@ class ByteTracker
      */
     void reset();
 
-    /** @brief 禁止复制构造，避免复制资源或跟踪状态；共享实例请借用引用。
-     * 示例：
-     * @code
-     * auto &borrowed = tracker;
-     * (void)borrowed;
-     * @endcode
-     */
     ByteTracker(const ByteTracker &) = delete;
-    /** @brief 禁止复制赋值，避免复制资源或跟踪状态；共享实例请借用引用。
-     * 示例：
-     * @code
-     * auto &borrowed = tracker;
-     * (void)borrowed;
-     * @endcode
-     */
     ByteTracker &operator=(const ByteTracker &) = delete;
+    ByteTracker(ByteTracker &&) noexcept;
+    ByteTracker &operator=(ByteTracker &&) noexcept;
 
   private:
     struct Impl;

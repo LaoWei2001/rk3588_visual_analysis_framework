@@ -12,6 +12,7 @@ cd /userdata/rk3588_visual_analysis_framework/engine/sdk_standalone_tests
 ./build_cpp.sh drawing
 ./build_cpp.sh multi_stream
 ./build_cpp.sh analysis
+./build_cpp.sh free_compose
 ./build_cpp.sh network_rtt
 ```
 
@@ -22,6 +23,7 @@ cd /userdata/rk3588_visual_analysis_framework/engine/sdk_standalone_tests
 | `drawing/main.cpp` | 在空白图片上测试矩形、圆、线、中文和多边形绘制 |
 | `multi_stream/main.cpp` | 使用正式 VideoRuntime 读取多路视频，在回调里取得每路原图 |
 | `analysis/main.cpp` | 用人工检测结果测试跟踪、ROI、业务回调、事件与绘图 |
+| `free_compose/main.cpp` | 脱离 `LogicSession`/`VideoRuntime` 自由组合 ROI、目标列表查询、ByteTrack 跟踪与直接绘图渲染 |
 | `network_rtt/main.cpp` | 直接调用 SDK 测量到摄像头 IP 的 ICMP 网络往返延迟 |
 
 程序直接输出到 **所选文件夹内，文件名与文件夹名一致**，公共构建入口统一处理 SDK 的头文件路径和库链接。

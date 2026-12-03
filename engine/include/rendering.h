@@ -67,6 +67,21 @@ struct OverlayCache
  * @endcode
  */
 void render_overlays(cv::Mat &bgr, const OverlayOptions &options, OverlayCache *cache = nullptr);
+
+/** @brief 直接将绘图指令渲染到 CV_8UC3 图像，无需构建完整 OverlayOptions 或 LogicSession。 */
+inline void render_commands(cv::Mat &bgr, const std::vector<DrawCommand> &commands,
+                            cv::Size source_size = business_coordinates::size(),
+                            DrawCommand::Target target_mask = DrawCommand::ALL)
+{
+    OverlayOptions options;
+    options.inputW = source_size.width;
+    options.inputH = source_size.height;
+    options.show_fps = 0;
+    options.show_system_overlays = false;
+    options.target_mask = target_mask;
+    options.draw_cmds = &commands;
+    render_overlays(bgr, options);
+}
 /** @brief 返回底部帧率文字的刷新区域，坐标属于输入 view。
  * @note 使用固定字号时传入与绘制相同的 options，确保刷新区域能覆盖文字。
  * 示例：

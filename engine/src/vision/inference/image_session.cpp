@@ -84,19 +84,32 @@ ImageInferenceOptions validated(ImageInferenceOptions options)
     }
     return options;
 }
+
+std::shared_ptr<npu::DeviceOwner> acquire_session_npu_owner()
+{
+    static std::mutex mutex;
+    static std::weak_ptr<npu::DeviceOwner> shared_owner;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (auto existing = shared_owner.lock())
+        return existing;
+    auto created = std::make_shared<npu::DeviceOwner>();
+    shared_owner = created;
+    return created;
+}
 } // namespace
 
 struct ImageInferenceSession::Impl
 {
     ImageInferenceOptions options;
-    npu::DeviceOwner owner; // Declared before models: released after all workers/contexts.
+    std::shared_ptr<npu::DeviceOwner> owner; // Declared before models: released after all workers/contexts.
     std::shared_ptr<ModelGroup> models;
     std::unique_ptr<FrameExecutor> executor;
     std::set<int> allowed_classes;
     std::mutex mutex;
     int64_t sequence = 0;
 
-    explicit Impl(const ImageInferenceOptions &requested) : options(validated(requested))
+    explicit Impl(const ImageInferenceOptions &requested)
+        : options(validated(requested)), owner(acquire_session_npu_owner())
     {
         ChannelConfig channel;
         channel.id = 0;
@@ -117,6 +130,8 @@ ImageInferenceSession::ImageInferenceSession(const ImageInferenceOptions &option
 {
 }
 ImageInferenceSession::~ImageInferenceSession() = default;
+ImageInferenceSession::ImageInferenceSession(ImageInferenceSession &&) noexcept = default;
+ImageInferenceSession &ImageInferenceSession::operator=(ImageInferenceSession &&) noexcept = default;
 
 FrameInferenceResult ImageInferenceSession::infer(const cv::Mat &bgr)
 {

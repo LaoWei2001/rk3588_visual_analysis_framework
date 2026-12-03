@@ -225,7 +225,8 @@ void *rtsp_feeder_thread(void *arg)
                         {
                             channel_view = channel_staging(cv::Rect(0, 0, src_w, src_h));
                             render_channel_view(channel_view, state.channel_id);
-                            cv::cvtColor(channel_view, channel_view, cv::COLOR_BGR2RGB);
+                            if (!state.use_hw)
+                                cv::cvtColor(channel_view, channel_view, cv::COLOR_BGR2RGB);
                             if (input != rendered_frame && !app_ctrl_get_enable_disp() &&
                                 !rtsp_streamer_has_active_client())
                                 g_pCtrl->channels_state[state.channel_id].preview_rate.tick();
@@ -321,7 +322,8 @@ std::string build_launch_string(RtspStreamer &state)
     bool use_hw = hw_available;
     if (use_hw)
     {
-        state.dma_pool = DmaFramePool::create(state.width, state.height, state.enc_w, state.enc_h);
+        const int pool_format = state.channel_id >= 0 ? RK_FORMAT_BGR_888 : RK_FORMAT_RGB_888;
+        state.dma_pool = DmaFramePool::create(state.width, state.height, state.enc_w, state.enc_h, pool_format);
         if (!state.dma_pool)
         {
             if (state.channel_id >= 0)

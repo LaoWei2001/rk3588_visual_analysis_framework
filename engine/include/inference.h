@@ -102,14 +102,9 @@ class ImageInferenceSession
      * @endcode
      */
     ImageInferenceSession(const ImageInferenceSession &) = delete;
-    /** @brief 禁止复制赋值，避免复制资源或跟踪状态；共享实例请借用引用。
-     * 示例：
-     * @code
-     * auto &borrowed = session;
-     * (void)borrowed;
-     * @endcode
-     */
     ImageInferenceSession &operator=(const ImageInferenceSession &) = delete;
+    ImageInferenceSession(ImageInferenceSession &&) noexcept;
+    ImageInferenceSession &operator=(ImageInferenceSession &&) noexcept;
     /** @brief 同步推理只读 BGR CV_8UC3，允许非连续图；同一 session 内部串行执行。
      * @return 自有结果，可跨下一次调用保留；空图/错误类型抛 invalid_argument，模型失败见 models。
      * 示例：

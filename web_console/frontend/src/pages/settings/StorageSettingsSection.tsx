@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAutoSync, useSyncedDraft } from '../../hooks/useAutoSync'
+import { apiErrorMessage as err } from '../../api/http'
+import { formatBytes } from '../../utils/formatBytes'
 import ConfigSyncNotice from '../../components/ConfigSyncNotice'
 import {
   cleanupRootStorageTargets,
@@ -9,14 +11,7 @@ import {
   type StorageSettings,
 } from '../../api/client'
 
-const err = (e: unknown) => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || (e instanceof Error ? e.message : String(e))
-const bytes = (value: number) => {
-  if (value < 1024) return `${value} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let size = value / 1024; let unit = 0
-  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++ }
-  return `${size.toFixed(size >= 10 ? 1 : 2)} ${units[unit]}`
-}
+const bytes = (value: number) => formatBytes(value, { largeDecimals: 2, smallDecimals: 1 })
 
 export default function StorageSettingsSection() {
   const [data, setData] = useState<StorageSettings | null>(null)
